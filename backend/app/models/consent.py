@@ -22,3 +22,5 @@ class ConsentRecord(Base):
 
     user = relationship("User")
     contact = relationship("Contact")
+    automations = relationship("Automation", back_populates="consent_record")
+    automation_jobs = relationship("AutomationJob", back_populates="consent_record")

@@ -1,0 +1,348 @@
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from backend.app.core.config import settings
+from backend.app.services.automation_service import get_tzinfo
+
+
+DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
+
+DAY_NAME_MAP = {
+    "monday": 0, "mon": 0, "सोमवार": 0, "ಸೋಮವಾರ": 0,
+    "tuesday": 1, "tue": 1, "मंगलवार": 1, "ಮಂಗಳವಾರ": 1,
+    "wednesday": 2, "wed": 2, "बुधवार": 2, "ಬುಧವಾರ": 2,
+    "thursday": 3, "thu": 3, "गुरुवार": 3, "ಗುರುವಾರ": 3,
+    "friday": 4, "fri": 4, "शुक्रवार": 4, "ಶುಕ್ರವಾರ": 4,
+    "saturday": 5, "sat": 5, "शनिवार": 5, "ಶನಿವಾರ": 5,
+    "sunday": 6, "sun": 6, "रविवार": 6, "ಭಾನುವಾರ": 6,
+}
+
+
+@dataclass
+class ParsedIntent:
+    intent: str
+    language: str = "en"
+    target_language: Optional[str] = None
+    contact_query: Optional[str] = None
+    scheduled_time_utc: Optional[datetime] = None
+    run_time_hour: Optional[int] = None
+    run_time_minute: Optional[int] = None
+    frequency: Optional[str] = None  # ONCE, DAILY, WEEKLY, MONTHLY
+    days_of_week: List[int] = field(default_factory=list)
+    day_of_month: Optional[int] = None
+    topic: Optional[str] = None
+    tone: str = "polite"
+
+
+def detect_input_language(text: str, default_lang: str = "en") -> str:
+    if KANNADA_RE.search(text):
+        return "kn"
+    if DEVANAGARI_RE.search(text):
+        return "hi"
+    return default_lang if default_lang in ("en", "hi", "kn") else "en"
+
+
+def _extract_target_language(text: str, fallback_lang: str) -> str:
+    lower = text.lower()
+    if any(k in lower for k in ("in kannada", "kannada", "ಕನ್ನಡ")):
+        return "kn"
+    if any(k in lower for k in ("in hindi", "hindi", "हिंदी", "हिन्दी")):
+        return "hi"
+    if any(k in lower for k in ("in english", "english", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್")):
+        return "en"
+    return fallback_lang if fallback_lang in ("en", "hi", "kn") else "en"
+
+
+def _extract_time_parts(text: str) -> tuple[Optional[int], Optional[int]]:
+    lower = text.lower()
+    # Explicit HH:MM am/pm or 24h
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)\b", lower)
+    if m:
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ampm = m.group(3).replace(".", "")
+        if ampm == "pm" and hour < 12:
+            hour += 12
+        elif ampm == "am" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+
+    # 24-hour HH:MM
+    m24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", lower)
+    if m24:
+        return int(m24.group(1)), int(m24.group(2))
+
+    # Hindi / Kannada clock phrases (e.g. "10 बजे", "10 ಗಂಟೆಗೆ")
+    m_indic = re.search(r"(\d{1,2})\s*(?:बजे|ಗಂಟೆ|ಗಂಟೆಗೆ)", text)
+    if m_indic:
+        hour = int(m_indic.group(1))
+        if any(w in text for w in ("शाम", "रात्रि", "ಸಂಜೆ", "ರಾತ್ರಿ")) and hour < 12:
+            hour += 12
+        if 0 <= hour <= 23:
+            return hour, 0
+
+    return None, None
+
+
+def _resolve_scheduled_datetime(
+    text: str,
+    tz_name: str,
+    now_utc: Optional[datetime] = None,
+) -> tuple[datetime, int, int]:
+    now_ref = now_utc or datetime.now(timezone.utc)
+    tz = get_tzinfo(tz_name or "Asia/Kolkata")
+    local_now = now_ref.astimezone(tz)
+    lower = text.lower()
+
+    hour, minute = _extract_time_parts(text)
+    if hour is None:
+        # Default sensible daytime hour
+        if any(w in lower for w in ("tomorrow", "कल", "ನಾಳೆ")):
+            hour, minute = 10, 0
+        else:
+            future = local_now + timedelta(hours=1)
+            hour, minute = future.hour, 0
+
+    target_date = local_now.date()
+    if any(w in lower for w in ("day after tomorrow", "परसों", "ನಾಡಿದ್ದು")):
+        target_date = target_date + timedelta(days=2)
+    elif any(w in lower for w in ("tomorrow", "कल", "ನಾಳೆ")):
+        target_date = target_date + timedelta(days=1)
+
+    candidate_local = datetime(
+        target_date.year,
+        target_date.month,
+        target_date.day,
+        hour,
+        minute or 0,
+        0,
+        tzinfo=tz,
+    )
+    if candidate_local <= local_now + timedelta(minutes=1) and not any(
+        w in lower for w in ("tomorrow", "day after", "कल", "ನಾಳೆ", "परसों", "ನಾಡಿದ್ದು")
+    ):
+        candidate_local = candidate_local + timedelta(days=1)
+
+    return candidate_local.astimezone(timezone.utc), hour, minute or 0
+
+
+def _extract_contact_query(text: str) -> Optional[str]:
+    # English: "call Rahul tomorrow...", "email Rahul...", "sms Meera...", "find Rahul"
+    patterns = [
+        r"(?:call|dial|phone|remind|ring|find|search(?:\s+contact)?|email|mail|sms|text)\s+(?:to\s+)?([A-Za-z][A-Za-z0-9_.\-]{1,40}(?:\s+[A-Za-z][A-Za-z0-9_.\-]{1,30})?)",
+        r"([\u0900-\u097F]{2,30})\s+को\s+(?:कल|आज|कॉल)",
+        r"([\u0C80-\u0CFF]{2,30})\s+(?:ಅವರಿಗೆ|ಗೆ)\s+(?:ಕರೆ|ಜ್ಞಾಪನೆ)",
+    ]
+    stop_words = {
+        "me", "my", "tomorrow", "today", "weekly", "daily", "monthly", "a", "an", "the",
+        "customer", "reminder", "contact", "contacts", "upcoming", "calls", "call", "please",
+        "in", "at", "on", "for", "about", "with", "regarding", "saying", "asking", "to",
+        "message", "email", "sms", "kannada", "hindi", "english",
+    }
+    for idx, pat in enumerate(patterns):
+        m = re.search(pat, text, flags=re.IGNORECASE if idx == 0 else 0)
+        if m:
+            candidate = m.group(1).strip()
+            # Trim trailing stop words from multi-word capture (e.g. "Rahul tomorrow" -> "Rahul")
+            words = [w for w in candidate.split() if w.lower() not in stop_words]
+            if words:
+                return " ".join(words[:2])
+    return None
+
+
+def _extract_topic(text: str) -> Optional[str]:
+    m = re.search(r"(?:regarding|about|for|topic[:\s]+)\s+(.+)$", text, flags=re.IGNORECASE)
+    if m:
+        topic = m.group(1).strip()
+        topic = re.sub(r"\s+(?:in\s+(?:kannada|hindi|english))$", "", topic, flags=re.IGNORECASE).strip()
+        return topic[:200] if topic else None
+    return None
+
+
+class IntentService:
+    @staticmethod
+    async def parse_command(
+        message: str,
+        user_language: str = "en",
+        timezone_name: str = "Asia/Kolkata",
+    ) -> ParsedIntent:
+        """
+        Parses natural-language commands in English, Hindi, or Kannada into structured intents.
+        Uses OpenAI structured extraction if configured outside test mode, with deterministic fallback.
+        """
+        text = (message or "").strip()
+        lower = text.lower()
+        detected_lang = detect_input_language(text, default_lang=user_language)
+        target_lang = _extract_target_language(text, detected_lang)
+
+        # Deterministic high-precision parsing first
+        if any(
+            kw in lower
+            for kw in (
+                "why did my last call fail",
+                "why did my previous call fail",
+                "last call fail",
+                "previous call fail",
+                "why call failed",
+                "call fail",
+                "कॉल विफल",
+                "क्यों विफल",
+                "ಕರೆ ವಿಫಲ",
+            )
+        ):
+            return ParsedIntent(intent="EXPLAIN_FAILED_CALL", language=detected_lang, target_language=target_lang)
+
+        if any(
+            kw in lower
+            for kw in (
+                "upcoming calls",
+                "scheduled calls",
+                "show my calls",
+                "my schedule",
+                "आने वाली कॉल",
+                "ಮುಂಬರುವ ಕರೆ",
+            )
+        ):
+            return ParsedIntent(intent="LIST_UPCOMING_CALLS", language=detected_lang, target_language=target_lang)
+
+        if any(kw in lower for kw in ("show my automations", "list automations", "my automations")):
+            return ParsedIntent(intent="LIST_AUTOMATIONS", language=detected_lang, target_language=target_lang)
+
+        if any(kw in lower for kw in ("send email", "send an email", "email ", "mail to ")):
+            return ParsedIntent(
+                intent="SEND_EMAIL",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+                topic=_extract_topic(text) or text[:200],
+            )
+
+        if any(kw in lower for kw in ("send sms", "send a sms", "send a text", "sms ", "text message")):
+            return ParsedIntent(
+                intent="SEND_SMS",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+                topic=_extract_topic(text) or text[:200],
+            )
+
+        if any(kw in lower for kw in ("prepare a", "draft a", "follow-up message", "followup message", "write a message", "संदेश तैयार", "ಸಂದೇಶ ತಯಾರಿಸಿ")):
+            return ParsedIntent(
+                intent="DRAFT_MESSAGE",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+                topic=_extract_topic(text) or text[:150],
+            )
+
+        # Recurring automation / reminder check
+        frequency: Optional[str] = None
+        if any(kw in lower for kw in ("weekly", "every week", "हर हफ्ते", "साप्ताहिक", "ಪ್ರತಿ ವಾರ", "ವಾರಕ್ಕೊಮ್ಮೆ")):
+            frequency = "WEEKLY"
+        elif any(kw in lower for kw in ("daily", "every day", "हर दिन", "प्रतिदिन", "ಪ್ರತಿದಿನ", "ದೈನಂದಿನ")):
+            frequency = "DAILY"
+        elif any(kw in lower for kw in ("monthly", "every month", "हर महीने", "मासिक", "ತಿಂಗಳಿಗೊಮ್ಮೆ", "ಪ್ರತಿ ತಿಂಗಳು")):
+            frequency = "MONTHLY"
+
+        if frequency or any(kw in lower for kw in ("automation", "reminder", "अनुस्मारक", "ಜ್ಞಾಪನೆ")):
+            scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+            days: List[int] = []
+            for day_word, day_idx in DAY_NAME_MAP.items():
+                if day_word in lower and day_idx not in days:
+                    days.append(day_idx)
+            if (frequency or "ONCE") == "WEEKLY" and not days:
+                days = [scheduled_utc.astimezone(get_tzinfo(timezone_name)).weekday()]
+            day_of_month = (
+                scheduled_utc.astimezone(get_tzinfo(timezone_name)).day
+                if (frequency or "ONCE") == "MONTHLY"
+                else None
+            )
+            return ParsedIntent(
+                intent="CREATE_AUTOMATION",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+                scheduled_time_utc=scheduled_utc,
+                run_time_hour=hour,
+                run_time_minute=minute,
+                frequency=frequency or "ONCE",
+                days_of_week=sorted(days),
+                day_of_month=day_of_month,
+                topic=_extract_topic(text) or text[:150],
+            )
+
+        if any(
+            kw in lower
+            for kw in ("call ", "dial ", "schedule ", "कॉल करें", "कॉल ", "ಕರೆ ಮಾಡಿ", "ಕರೆ ")
+        ) or lower.startswith("call "):
+            scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+            return ParsedIntent(
+                intent="SCHEDULE_CALL",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+                scheduled_time_utc=scheduled_utc,
+                run_time_hour=hour,
+                run_time_minute=minute,
+                frequency="ONCE",
+                topic=_extract_topic(text),
+            )
+
+        if any(kw in lower for kw in ("find ", "search contact", "lookup ", "खोजें", "ಹುಡುಕಿ")):
+            return ParsedIntent(
+                intent="FIND_CONTACT",
+                language=detected_lang,
+                target_language=target_lang,
+                contact_query=_extract_contact_query(text),
+            )
+
+        # Optional OpenAI fallback classification outside test mode
+        is_test_mode = settings.APP_ENV.lower() in ("test", "testing") or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        if settings.OPENAI_API_KEY and not is_test_mode:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    prompt = (
+                        "Classify this CallMate AI command into JSON with keys: "
+                        "intent (one of SCHEDULE_CALL, CREATE_AUTOMATION, LIST_UPCOMING_CALLS, "
+                        "EXPLAIN_FAILED_CALL, FIND_CONTACT, DRAFT_MESSAGE, LIST_AUTOMATIONS, GENERAL_HELP), "
+                        "contact_query (string or null), target_language ('en'|'hi'|'kn'), "
+                        "frequency ('ONCE'|'DAILY'|'WEEKLY'|'MONTHLY'|null), topic (string or null). "
+                        f"Command: {text}"
+                    )
+                    resp = await client.post(
+                        "https://api.openai.com/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                        json={
+                            "model": settings.OPENAI_MODEL,
+                            "messages": [{"role": "user", "content": prompt}],
+                            "temperature": 0.1,
+                            "response_format": {"type": "json_object"},
+                        },
+                    )
+                    if resp.status_code == 200:
+                        raw = json.loads(resp.json()["choices"][0]["message"]["content"])
+                        ai_intent = str(raw.get("intent") or "GENERAL_HELP").upper()
+                        scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+                        return ParsedIntent(
+                            intent=ai_intent,
+                            language=detected_lang,
+                            target_language=(raw.get("target_language") or target_lang),
+                            contact_query=raw.get("contact_query") or _extract_contact_query(text),
+                            scheduled_time_utc=scheduled_utc,
+                            run_time_hour=hour,
+                            run_time_minute=minute,
+                            frequency=raw.get("frequency"),
+                            topic=raw.get("topic"),
+                        )
+            except Exception:
+                pass
+
+        return ParsedIntent(intent="GENERAL_HELP", language=detected_lang, target_language=target_lang)

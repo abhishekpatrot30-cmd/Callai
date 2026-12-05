@@ -35,17 +35,31 @@ TestSessionLocal = async_sessionmaker(
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def setup_test_db():
-    # Disable outbound SMTP and Twilio Verify network calls during automated test suite runs
+    # Disable outbound SMTP, Twilio Verify, commercial Twilio Calls, and OpenAI network calls during automated tests
     original_smtp_host = settings.SMTP_HOST
     original_twilio_verify_sid = settings.TWILIO_VERIFY_SERVICE_SID
+    original_telephony_provider = settings.TELEPHONY_PROVIDER
+    original_telephony_sid = settings.TELEPHONY_ACCOUNT_SID
+    original_telephony_token = settings.TELEPHONY_AUTH_TOKEN
+    original_openai_key = settings.OPENAI_API_KEY
+
     settings.SMTP_HOST = ""
     settings.TWILIO_VERIFY_SERVICE_SID = ""
+    settings.TELEPHONY_PROVIDER = "mock"
+    settings.TELEPHONY_ACCOUNT_SID = ""
+    settings.TELEPHONY_AUTH_TOKEN = ""
+    settings.OPENAI_API_KEY = ""
+
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield
     settings.SMTP_HOST = original_smtp_host
     settings.TWILIO_VERIFY_SERVICE_SID = original_twilio_verify_sid
+    settings.TELEPHONY_PROVIDER = original_telephony_provider
+    settings.TELEPHONY_ACCOUNT_SID = original_telephony_sid
+    settings.TELEPHONY_AUTH_TOKEN = original_telephony_token
+    settings.OPENAI_API_KEY = original_openai_key
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     await test_engine.dispose()

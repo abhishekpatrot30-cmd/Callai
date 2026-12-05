@@ -18,7 +18,8 @@ import {
   LogOut,
   User as UserIcon,
   Sun,
-  Moon
+  Moon,
+  Zap
 } from "lucide-react";
 
 export default function Navbar() {
@@ -70,6 +71,7 @@ export default function Navbar() {
     { href: "/composer", label: "AI Composer", icon: Sparkles },
     { href: "/voices", label: "Voice Studio", icon: Mic },
     { href: "/schedules", label: "Schedules", icon: Calendar },
+    { href: "/automations", label: "Automations", icon: Zap },
     { href: "/history", label: "Call History", icon: History },
   ];
 
@@ -113,7 +115,9 @@ export default function Navbar() {
             <nav className="hidden md:flex items-center gap-1">
               {navLinks.map((item) => {
                 const Icon = item.icon;
-                const isActive = pathname === item.href;
+                const isActive =
+                  pathname === item.href ||
+                  (item.href === "/automations" && pathname.startsWith("/automations"));
                 return (
                   <Link
                     key={item.href}
@@ -227,7 +231,9 @@ export default function Navbar() {
             <>
               {navLinks.map((item) => {
                 const Icon = item.icon;
-                const isActive = pathname === item.href;
+                const isActive =
+                  pathname === item.href ||
+                  (item.href === "/automations" && pathname.startsWith("/automations"));
                 return (
                   <Link
                     key={item.href}

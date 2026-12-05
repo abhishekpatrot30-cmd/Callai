@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { getSpeechLangTag } from "@/lib/timezone";
 import EmptyState from "@/components/EmptyState";
 import CallDetailModal from "@/components/CallDetailModal";
 
@@ -79,8 +80,25 @@ export default function HistoryPage() {
   const [isExporting, setIsExporting] = useState(false);
   const [playingLogId, setPlayingLogId] = useState<number | null>(null);
   const pageSize = 9;
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
 
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const stopPlayback = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (blobUrlRef.current) {
+      window.URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+    setPlayingLogId(null);
+  };
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -94,9 +112,7 @@ export default function HistoryPage() {
 
   useEffect(() => {
     return () => {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopPlayback();
     };
   }, []);
 
@@ -168,20 +184,34 @@ export default function HistoryPage() {
     }
   };
 
-  const toggleAudioPlayback = (e: React.MouseEvent, log: any) => {
+  const toggleAudioPlayback = async (e: React.MouseEvent, log: any) => {
     e.stopPropagation();
 
     if (playingLogId === log.id) {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-      setPlayingLogId(null);
+      stopPlayback();
       return;
     }
 
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    stopPlayback();
 
+    const audioAssetId = log.audio_asset_id || log.schedule?.audio_asset_id;
+    if (audioAssetId) {
+      try {
+        const url = await api.fetchAudioBlobUrl(audioAssetId);
+        blobUrlRef.current = url;
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        setPlayingLogId(log.id);
+        audio.onended = () => stopPlayback();
+        audio.onerror = () => stopPlayback();
+        await audio.play();
+        return;
+      } catch {
+        stopPlayback();
+      }
+    }
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const text =
         log.transcript ||
         log.message?.content ||
@@ -189,6 +219,7 @@ export default function HistoryPage() {
         `Call record with ${log.contact?.name || log.recipient_phone}. Duration: ${Math.round(log.duration_seconds || 0)} seconds. Status: ${log.status}.`;
 
       const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = getSpeechLangTag(log.language || log.message?.language || log.schedule?.language);
       utterance.rate = 1.0;
       utterance.onend = () => setPlayingLogId(null);
       utterance.onerror = () => setPlayingLogId(null);
@@ -200,24 +231,35 @@ export default function HistoryPage() {
     }
   };
 
+  const userTimezone = user?.timezone || "Asia/Kolkata";
+
   const formatTime = (dateStr: string) => {
     try {
       const d = new Date(dateStr);
-      return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if (Number.isNaN(d.getTime())) return "—";
+      return d.toLocaleTimeString("en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZone: userTimezone,
+      });
     } catch {
-      return "15:37:15";
+      return "—";
     }
   };
 
   const formatDate = (dateStr: string) => {
     try {
       const d = new Date(dateStr);
-      const day = String(d.getDate()).padStart(2, "0");
-      const month = String(d.getMonth() + 1).padStart(2, "0");
-      const year = d.getFullYear();
-      return `${day}/${month}/${year}`;
+      if (Number.isNaN(d.getTime())) return "—";
+      return d.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        timeZone: userTimezone,
+      });
     } catch {
-      return "01/03/2023";
+      return "—";
     }
   };
 
@@ -543,8 +585,14 @@ export default function HistoryPage() {
 
                   return (
                     <tr
-                      key={log.id}
-                      onClick={() => setSelectedCallId(log.id)}
+                      key={`${log.is_schedule_only ? "sched" : "log"}-${log.id}`}
+                      onClick={() => {
+                        if (log.is_schedule_only) {
+                          router.push("/schedules");
+                        } else {
+                          setSelectedCallId(log.id);
+                        }
+                      }}
                       className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
                     >
                       <td className="py-4 px-6">
@@ -576,7 +624,13 @@ export default function HistoryPage() {
                             {isPlayingThis ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                           </button>
                           <button
-                            onClick={() => setSelectedCallId(log.id)}
+                            onClick={() => {
+                              if (log.is_schedule_only) {
+                                router.push("/schedules");
+                              } else {
+                                setSelectedCallId(log.id);
+                              }
+                            }}
                             className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 hover:bg-indigo-100 border border-indigo-200 dark:border-indigo-800"
                           >
                             Details

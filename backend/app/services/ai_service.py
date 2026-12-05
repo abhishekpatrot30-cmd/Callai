@@ -92,20 +92,28 @@ class AIService:
 
     @staticmethod
     def extract_summary_and_action_items(transcript: str) -> Dict[str, Any]:
-        """Extracts executive summary and key follow-ups from call transcription."""
-        if not transcript:
+        """Extracts grounded summary and follow-up action items from real call transcription."""
+        clean = (transcript or "").strip()
+        if not clean:
             return {
                 "summary": "No transcript available for this call attempt.",
-                "action_items": []
+                "action_items": [],
             }
-        
-        # Simple extraction heuristics or fallback summary
-        summary = f"Summary: Call completed with conversation covering: '{transcript[:120]}...'"
-        action_items = [
-            "Review call confirmation with contact",
-            "Follow up if response is pending"
-        ]
+
+        lower = clean.lower()
+        sentences = [s.strip() for s in re.split(r"[.!?।\n]+", clean) if s.strip()]
+        summary = f"Summary: {sentences[0][:240]}" if sentences else f"Summary: {clean[:240]}"
+        action_items: List[str] = []
+        if any(k in lower for k in ("appointment", "meeting", "confirm", "tomorrow", "schedule")):
+            action_items.append("Confirm scheduled date/time noted during the call")
+        if any(k in lower for k in ("call back", "callback", "follow up", "reschedule", "later", "busy")):
+            action_items.append("Create a follow-up call or reminder")
+        if any(k in lower for k in ("payment", "invoice", "fee", "bill")):
+            action_items.append("Follow up on billing/payment item")
+        if not action_items and sentences:
+            action_items.append(f"Note key point: {sentences[0][:100]}")
+
         return {
             "summary": summary,
-            "action_items": action_items
+            "action_items": action_items,
         }

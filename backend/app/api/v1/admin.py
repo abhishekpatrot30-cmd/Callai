@@ -490,8 +490,8 @@ async def get_service_health(
     services.append(ServiceHealthItem(
         name="Backend FastAPI Core",
         status="HEALTHY",
-        latency_ms=1.2,
-        details="Operational, accepting authenticated HTTP requests on port 8000",
+        latency_ms=0.1,
+        details=f"Operational ({settings.APP_ENV}), accepting authenticated HTTP requests",
         last_checked=now
     ))
 
@@ -525,20 +525,41 @@ async def get_service_health(
         last_checked=now
     ))
 
-    # 4. Background Call Scheduler Worker
-    services.append(ServiceHealthItem(
-        name="Background Call Scheduler Worker",
-        status="HEALTHY",
-        details="Polling queue every 15s for scheduled calls",
-        last_checked=now
-    ))
+    # 4. Automation Worker & Redis Queue
+    try:
+        import redis.asyncio as aioredis
+        start_r = datetime.now()
+        r_client = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1.0, socket_timeout=1.0)
+        try:
+            await r_client.ping()
+            redis_latency = round((datetime.now() - start_r).total_seconds() * 1000.0, 1)
+            services.append(ServiceHealthItem(
+                name="Redis Queue & ARQ Broker",
+                status="HEALTHY",
+                latency_ms=redis_latency,
+                details="Redis broker reachable for ARQ asynchronous automation jobs",
+                last_checked=now
+            ))
+        finally:
+            await r_client.aclose()
+    except Exception as exc:
+        services.append(ServiceHealthItem(
+            name="Redis Queue & ARQ Broker",
+            status="DEGRADED" if settings.APP_ENV.lower() == "production" else "STANDBY (DEV)",
+            details=f"Redis unavailable ({type(exc).__name__}); local scheduler/dev fallback active.",
+            last_checked=now
+        ))
 
-    # 5. AI Synthesis Engine (Gemini / OpenAI API)
-    has_gemini = bool(getattr(settings, "GEMINI_API_KEY", "") or getattr(settings, "OPENAI_API_KEY", ""))
+    # 5. AI Synthesis Engine (OpenAI API / Multilingual Template Engine)
+    has_openai = bool(getattr(settings, "OPENAI_API_KEY", "").strip())
     services.append(ServiceHealthItem(
         name="AI Synthesis & Translation Engine",
-        status="CONNECTED" if has_gemini else "STANDBY",
-        details="Gemini 1.5 Flash API active" if has_gemini else "Rule-based and browser TTS active. Configure GEMINI_API_KEY for dynamic translations.",
+        status="CONNECTED" if has_openai else "STANDBY (DEV)",
+        details=(
+            f"OpenAI ({settings.OPENAI_MODEL}) active for EN/HI/KN generation"
+            if has_openai
+            else "Deterministic EN/HI/KN template fallback active. Configure OPENAI_API_KEY for LLM generation."
+        ),
         last_checked=now
     ))
 
@@ -569,7 +590,7 @@ async def get_service_health(
         last_checked=now
     ))
 
-    # 7. Object Storage
+    # 8. Object Storage
     services.append(ServiceHealthItem(
         name="Audio Storage Repository",
         status="HEALTHY",
@@ -577,11 +598,83 @@ async def get_service_health(
         last_checked=now
     ))
 
+    overall = "DEGRADED" if any(item.status == "DEGRADED" for item in services) else "HEALTHY"
     return ServiceHealthResponse(
-        overall_status="HEALTHY",
+        overall_status=overall,
         checked_at=now,
         services=services
     )
+
+
+@router.get("/monitoring")
+async def get_admin_monitoring(
+    admin: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Real database + infrastructure monitoring across users, jobs, webhooks, usage, and subscriptions."""
+    from backend.app.models.automation import AutomationJob
+    from backend.app.models.saas import Subscription, SubscriptionPlan, UsageLedger
+    from backend.app.models.telephony import ProviderWebhookEvent
+    from backend.app.worker.automation_worker import WORKER_RUNTIME_METRICS
+
+    active_users = (
+        await db.execute(select(func.count(User.id)).where(User.status == UserStatus.ACTIVE))
+    ).scalar() or 0
+
+    job_rows = await db.execute(select(AutomationJob.status, func.count(AutomationJob.id)).group_by(AutomationJob.status))
+    jobs_by_status = {
+        (st.value if hasattr(st, "value") else str(st)): int(cnt)
+        for st, cnt in job_rows.all()
+    }
+
+    calls_completed = (
+        await db.execute(select(func.count(CallLog.id)).where(CallLog.status == CallStatus.COMPLETED))
+    ).scalar() or 0
+    calls_failed = (
+        await db.execute(select(func.count(CallLog.id)).where(CallLog.status == CallStatus.FAILED))
+    ).scalar() or 0
+
+    wh_total = (await db.execute(select(func.count(ProviderWebhookEvent.id)))).scalar() or 0
+    wh_processed = (
+        await db.execute(select(func.count(ProviderWebhookEvent.id)).where(ProviderWebhookEvent.processed.is_(True)))
+    ).scalar() or 0
+
+    usage_rows = await db.execute(
+        select(UsageLedger.metric_type, func.coalesce(func.sum(UsageLedger.quantity), 0.0)).group_by(UsageLedger.metric_type)
+    )
+    usage_totals = {m: float(q or 0.0) for m, q in usage_rows.all()}
+
+    sub_rows = await db.execute(
+        select(SubscriptionPlan.code, func.count(Subscription.id))
+        .join(Subscription, Subscription.plan_id == SubscriptionPlan.id)
+        .group_by(SubscriptionPlan.code)
+    )
+    subscriptions_by_plan = {code: int(cnt) for code, cnt in sub_rows.all()}
+
+    redis_status = "STANDBY (DEV)" if settings.APP_ENV.lower() != "production" else "DEGRADED"
+    try:
+        import redis.asyncio as aioredis
+        rc = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=1.0, socket_timeout=1.0)
+        try:
+            await rc.ping()
+            redis_status = "HEALTHY"
+        finally:
+            await rc.aclose()
+    except Exception:
+        pass
+
+    return {
+        "active_users": int(active_users),
+        "automation_jobs_by_status": jobs_by_status,
+        "calls_completed": int(calls_completed),
+        "calls_failed": int(calls_failed),
+        "webhook_events_total": int(wh_total),
+        "webhook_events_processed": int(wh_processed),
+        "usage_totals": usage_totals,
+        "subscriptions_by_plan": subscriptions_by_plan,
+        "redis_status": redis_status,
+        "worker_runtime_counters": dict(WORKER_RUNTIME_METRICS),
+    }
 
 @router.get("/calls", response_model=List[CallLogResponse])
 async def list_all_system_calls(

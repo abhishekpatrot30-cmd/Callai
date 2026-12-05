@@ -41,6 +41,7 @@ services:
       SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL:-admin@callmate.ai}
       SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-ChangeMeInProduction123!}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      BACKEND_PUBLIC_URL: ${BACKEND_PUBLIC_URL:-http://localhost:8000}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       TELEPHONY_PROVIDER: ${TELEPHONY_PROVIDER:-mock}
@@ -87,6 +88,37 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+
+  # ARQ Asynchronous Automation Worker (Redis + PostgreSQL source of truth)
+  automation_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: callmate_automation_worker
+    restart: always
+    command: ["arq", "backend.app.worker.automation_worker.WorkerSettings"]
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://callmate:callmate_secure_password@db:5432/callmate_ai
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-callmate-production-secret-key-32-chars-min}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      BACKEND_PUBLIC_URL: ${BACKEND_PUBLIC_URL:-http://localhost:8000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      TELEPHONY_PROVIDER: ${TELEPHONY_PROVIDER:-mock}
+      TELEPHONY_ACCOUNT_SID: ${TELEPHONY_ACCOUNT_SID:-}
+      TELEPHONY_AUTH_TOKEN: ${TELEPHONY_AUTH_TOKEN:-}
+      TELEPHONY_FROM_NUMBER: ${TELEPHONY_FROM_NUMBER:-+918000000000}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - storage_data:/app/backend/storage/audio
 
 volumes:
   postgres_data:

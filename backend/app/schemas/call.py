@@ -5,6 +5,18 @@ from backend.app.models.call import CallStatus
 from backend.app.schemas.contact import ContactResponse
 from backend.app.schemas.message import MessageResponse
 
+
+class AudioAssetSummary(BaseModel):
+    id: int
+    title: str
+    duration_seconds: float
+    mime_type: str
+    voice_identifier: Optional[str] = None
+    is_user_recording: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class CallScheduleCreate(BaseModel):
     contact_id: int
     message_id: Optional[int] = None
@@ -14,17 +26,29 @@ class CallScheduleCreate(BaseModel):
     language: str = Field(default="en", pattern="^(en|hi|kn)$")
     voice_identifier: str = Field(default="alloy")
 
+
+class CallDialNowRequest(BaseModel):
+    contact_id: int
+    message_id: Optional[int] = None
+    audio_asset_id: Optional[int] = None
+    timezone: str = Field(default="Asia/Kolkata")
+    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    voice_identifier: str = Field(default="alloy")
+
+
 class CallScheduleUpdate(BaseModel):
     scheduled_time: Optional[datetime] = None
     timezone: Optional[str] = None
-    language: Optional[str] = None
+    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
     voice_identifier: Optional[str] = None
     status: Optional[CallStatus] = None
+
 
 class CallRescheduleRequest(BaseModel):
     scheduled_time: datetime
     timezone: Optional[str] = None
     reason: Optional[str] = None
+
 
 class LiveCallComplete(BaseModel):
     contact_id: Optional[int] = None
@@ -33,7 +57,9 @@ class LiveCallComplete(BaseModel):
     transcript: str
     summary: Optional[str] = None
     action_items: Optional[str] = None
+    language: str = Field(default="en", pattern="^(en|hi|kn)$")
     status: CallStatus = CallStatus.COMPLETED
+
 
 class CallScheduleResponse(BaseModel):
     id: int
@@ -47,11 +73,16 @@ class CallScheduleResponse(BaseModel):
     language: str
     voice_identifier: str
     attempts_count: int
+    max_attempts: int = 3
+    telephony_session_id: Optional[str] = None
+    rescheduled_from_id: Optional[int] = None
     created_at: datetime
     contact: Optional[ContactResponse] = None
     message: Optional[MessageResponse] = None
+    audio_asset: Optional[AudioAssetSummary] = None
 
     model_config = ConfigDict(from_attributes=True)
+
 
 class CallLogResponse(BaseModel):
     id: int
@@ -59,6 +90,8 @@ class CallLogResponse(BaseModel):
     schedule_id: Optional[int] = None
     contact_id: Optional[int] = None
     message_id: Optional[int] = None
+    audio_asset_id: Optional[int] = None
+    language: Optional[str] = "en"
     recipient_phone: str
     telephony_provider: str
     telephony_call_sid: Optional[str] = None
@@ -73,9 +106,11 @@ class CallLogResponse(BaseModel):
     created_at: datetime
     contact: Optional[ContactResponse] = None
     message: Optional[MessageResponse] = None
+    audio_asset: Optional[AudioAssetSummary] = None
     schedule: Optional[CallScheduleResponse] = None
 
     model_config = ConfigDict(from_attributes=True)
+
 
 class CallMetricsResponse(BaseModel):
     total_calls: int
@@ -84,6 +119,30 @@ class CallMetricsResponse(BaseModel):
     scheduled_pending: int
     success_rate_percent: float
     total_duration_minutes: float
+
+
+class ConsentUpdateRequest(BaseModel):
+    contact_id: Optional[int] = None
+    phone_number: Optional[str] = None
+    status: str = Field(..., pattern="^(GRANTED|REVOKED)$")
+    consent_type: str = Field(default="OUTBOUND_AI_CALL")
+    proof_notes: Optional[str] = None
+
+
+class ConsentRecordResponse(BaseModel):
+    id: int
+    user_id: int
+    contact_id: Optional[int] = None
+    phone_number: str
+    consent_type: str
+    status: str
+    consent_channel: str
+    proof_notes: Optional[str] = None
+    granted_at: datetime
+    revoked_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
 
 class WebhookCallback(BaseModel):
     CallSid: str

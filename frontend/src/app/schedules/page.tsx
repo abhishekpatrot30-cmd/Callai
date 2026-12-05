@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -34,6 +34,12 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import {
+  zonedDateTimeToUtcIso,
+  formatDateInputInTz,
+  formatTimeInputInTz,
+  getSpeechLangTag,
+} from "@/lib/timezone";
 import EmptyState from "@/components/EmptyState";
 import ContactFormModal from "@/components/ContactFormModal";
 
@@ -93,6 +99,8 @@ export default function SchedulesPage() {
   const [audioAssets, setAudioAssets] = useState<AudioAsset[]>([]);
   const [schedules, setSchedules] = useState<CallSchedule[]>([]);
   const [voices, setVoices] = useState<any[]>([]);
+  const [consentRecords, setConsentRecords] = useState<any[]>([]);
+  const [isUpdatingConsent, setIsUpdatingConsent] = useState(false);
 
   // Schedule Form State
   const [selectedContactId, setSelectedContactId] = useState<number | "">("");
@@ -110,6 +118,8 @@ export default function SchedulesPage() {
   // Audio preview playback
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [playbackAudioDuration, setPlaybackAudioDuration] = useState("0:15");
+  const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
+  const audioBlobUrlRef = useRef<string | null>(null);
 
   // Reschedule Modal State
   const [rescheduleTarget, setRescheduleTarget] = useState<CallSchedule | null>(null);
@@ -141,18 +151,20 @@ export default function SchedulesPage() {
   const loadAllData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [cList, mList, aList, sList, vList] = await Promise.all([
+      const [cList, mList, aList, sList, vList, consentList] = await Promise.all([
         api.listContacts().catch(() => []),
         api.listMessages().catch(() => []),
         api.listAudioAssets().catch(() => []),
         api.listSchedules().catch(() => []),
         api.listVoices().catch(() => []),
+        api.listConsentRecords().catch(() => []),
       ]);
       setContacts(cList);
       setMessages(mList);
       setAudioAssets(aList);
       setSchedules(sList);
       setVoices(vList);
+      setConsentRecords(consentList || []);
 
       const contactIdFromQuery =
         typeof window !== "undefined"
@@ -176,13 +188,26 @@ export default function SchedulesPage() {
     }
   }, []);
 
+  const stopAudioPreview = useCallback(() => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (audioPreviewRef.current) {
+      audioPreviewRef.current.pause();
+      audioPreviewRef.current = null;
+    }
+    if (audioBlobUrlRef.current) {
+      window.URL.revokeObjectURL(audioBlobUrlRef.current);
+      audioBlobUrlRef.current = null;
+    }
+    setIsPlayingAudio(false);
+  }, []);
+
   useEffect(() => {
     return () => {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopAudioPreview();
     };
-  }, []);
+  }, [stopAudioPreview]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -191,16 +216,13 @@ export default function SchedulesPage() {
     }
     if (user) {
       loadAllData();
-      // Default scheduled date to tomorrow
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      const yyyy = tomorrow.getFullYear();
-      const mm = String(tomorrow.getMonth() + 1).padStart(2, "0");
-      const dd = String(tomorrow.getDate()).padStart(2, "0");
-      setScheduledDate(`${yyyy}-${mm}-${dd}`);
-      setRescheduleDate(`${yyyy}-${mm}-${dd}`);
+      // Default scheduled date to tomorrow in user's configured timezone
+      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const tomorrowStr = formatDateInputInTz(tomorrow, userTimezone);
+      setScheduledDate(tomorrowStr);
+      setRescheduleDate(tomorrowStr);
     }
-  }, [user, authLoading, router, loadAllData]);
+  }, [user, authLoading, router, loadAllData, userTimezone]);
 
   // Filtered contacts based on search
   const filteredContacts = useMemo(() => {
@@ -222,6 +244,44 @@ export default function SchedulesPage() {
     return messages.find((m) => m.id === Number(selectedMessageId));
   }, [messages, selectedMessageId]);
 
+  const activeSelectedAudio = useMemo(() => {
+    return audioAssets.find((a) => a.id === Number(selectedAudioId));
+  }, [audioAssets, selectedAudioId]);
+
+  const activeContactConsentStatus = useMemo(() => {
+    if (!activeSelectedContact) return "GRANTED";
+    const latest = consentRecords.find(
+      (r) =>
+        r.contact_id === activeSelectedContact.id ||
+        r.phone_number === activeSelectedContact.phone
+    );
+    return (latest?.status || "GRANTED").toUpperCase();
+  }, [consentRecords, activeSelectedContact]);
+
+  const handleToggleContactConsent = async () => {
+    if (!activeSelectedContact) return;
+    const nextStatus = activeContactConsentStatus === "REVOKED" ? "GRANTED" : "REVOKED";
+    setIsUpdatingConsent(true);
+    setStatusMessage(null);
+    try {
+      const saved = await api.updateConsent({
+        contact_id: activeSelectedContact.id,
+        phone_number: activeSelectedContact.phone,
+        status: nextStatus,
+        proof_notes: `User toggled outbound consent to ${nextStatus} in Schedule page`,
+      });
+      setConsentRecords((prev) => [saved, ...prev]);
+      setStatusMessage({
+        type: "success",
+        text: `Outbound call consent for ${activeSelectedContact.name} updated to ${nextStatus}.`,
+      });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err?.message || "Failed to update consent status." });
+    } finally {
+      setIsUpdatingConsent(false);
+    }
+  };
+
   // Masked phone format helper
   const maskPhone = (phone?: string) => {
     if (!phone) return "—";
@@ -230,48 +290,62 @@ export default function SchedulesPage() {
     return `${clean.slice(0, 3)}••••${clean.slice(-3)}`;
   };
 
-  // Audio Preview Handler (in-browser speech synthesis for AI voices or custom audio)
-  const handleToggleAudioPreview = () => {
+  // Audio Preview Handler (plays saved Voice Studio recording or Web Speech synthesis)
+  const handleToggleAudioPreview = async () => {
     if (typeof window === "undefined") return;
 
     if (isPlayingAudio) {
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      setIsPlayingAudio(false);
+      stopAudioPreview();
       return;
     }
 
+    stopAudioPreview();
+
+    if (audioMode === "my_recording" && selectedAudioId) {
+      try {
+        const blobUrl = await api.fetchAudioBlobUrl(Number(selectedAudioId));
+        audioBlobUrlRef.current = blobUrl;
+        const audio = new Audio(blobUrl);
+        audioPreviewRef.current = audio;
+        const durSec = activeSelectedAudio?.duration_seconds || 0;
+        const mins = Math.floor(durSec / 60);
+        const secs = Math.round(durSec % 60);
+        setPlaybackAudioDuration(`${mins}:${String(secs).padStart(2, "0")}`);
+        setIsPlayingAudio(true);
+        audio.onended = () => stopAudioPreview();
+        audio.onerror = () => stopAudioPreview();
+        await audio.play();
+        return;
+      } catch (err: any) {
+        stopAudioPreview();
+        setStatusMessage({ type: "error", text: err?.message || "Could not load selected audio recording." });
+        return;
+      }
+    }
+
     if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
       const recipientName = activeSelectedContact?.name || "there";
       const sampleText =
         activeSelectedMessage?.content ||
         `Hello ${recipientName}, this is CallMate AI calling with your scheduled personal update.`;
 
       const utt = new SpeechSynthesisUtterance(sampleText);
-      utt.lang =
-        selectedLanguage === "kn"
-          ? "kn-IN"
-          : selectedLanguage === "hi"
-          ? "hi-IN"
-          : "en-IN";
+      utt.lang = getSpeechLangTag(selectedLanguage);
       utt.rate = 1.0;
       utt.onend = () => setIsPlayingAudio(false);
       utt.onerror = () => setIsPlayingAudio(false);
       window.speechSynthesis.speak(utt);
       setIsPlayingAudio(true);
-      setPlaybackAudioDuration("0:18");
+      setPlaybackAudioDuration(`0:${String(Math.max(5, Math.round(sampleText.length / 14))).padStart(2, "0")}`);
     } else {
       setIsPlayingAudio(true);
       setTimeout(() => setIsPlayingAudio(false), 2000);
     }
   };
 
-  // Convert localized user date & time to UTC ISO string
+  // Convert localized user date & time in userTimezone to UTC ISO string
   const buildUtcIsoString = (dateStr: string, timeStr: string) => {
-    // Treat as Asia/Kolkata or user timezone local
-    const localDateTimeString = `${dateStr}T${timeStr}:00`;
-    const localDate = new Date(localDateTimeString);
-    return localDate.toISOString();
+    return zonedDateTimeToUtcIso(dateStr, timeStr, userTimezone);
   };
 
   // Validation before opening confirmation modal
@@ -283,14 +357,28 @@ export default function SchedulesPage() {
       setStatusMessage({ type: "error", text: "Please select a contact recipient from your address book." });
       return;
     }
+    if (activeContactConsentStatus === "REVOKED") {
+      setStatusMessage({
+        type: "error",
+        text: "Outbound AI call consent is revoked for this contact. Re-grant consent before scheduling.",
+      });
+      return;
+    }
+    if (audioMode === "my_recording" && !selectedAudioId) {
+      setStatusMessage({
+        type: "error",
+        text: "Please select a saved Voice Studio recording or switch back to Natural AI Voice.",
+      });
+      return;
+    }
     if (!scheduledDate || !scheduledTime) {
       setStatusMessage({ type: "error", text: "Please choose a valid scheduling date and time." });
       return;
     }
 
-    // Verify time is in the future
-    const localScheduled = new Date(`${scheduledDate}T${scheduledTime}:00`);
-    if (localScheduled.getTime() <= Date.now()) {
+    // Verify scheduled instant in userTimezone is in the future
+    const scheduledUtcMs = new Date(buildUtcIsoString(scheduledDate, scheduledTime)).getTime();
+    if (Number.isNaN(scheduledUtcMs) || scheduledUtcMs <= Date.now()) {
       setStatusMessage({
         type: "error",
         text: "The scheduled time must be set in the future. Please pick an upcoming date and time.",
@@ -633,6 +721,46 @@ export default function SchedulesPage() {
                         </option>
                       ))}
                     </select>
+
+                    {activeSelectedContact && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <ShieldCheck
+                            className={`w-3.5 h-3.5 ${
+                              activeContactConsentStatus === "REVOKED" ? "text-rose-500" : "text-emerald-500"
+                            }`}
+                          />
+                          <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                            Outbound Call Consent:{" "}
+                            <span
+                              className={
+                                activeContactConsentStatus === "REVOKED"
+                                  ? "text-rose-600 dark:text-rose-400 font-bold"
+                                  : "text-emerald-600 dark:text-emerald-400 font-bold"
+                              }
+                            >
+                              {activeContactConsentStatus}
+                            </span>
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isUpdatingConsent}
+                          onClick={handleToggleContactConsent}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                            activeContactConsentStatus === "REVOKED"
+                              ? "bg-emerald-600 text-white hover:bg-emerald-500"
+                              : "bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-100 hover:text-rose-700"
+                          }`}
+                        >
+                          {isUpdatingConsent
+                            ? "Updating..."
+                            : activeContactConsentStatus === "REVOKED"
+                            ? "Grant Consent"
+                            : "Revoke Consent"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -751,12 +879,22 @@ export default function SchedulesPage() {
                         aria-label="Voice style selection"
                         value={selectedVoice}
                         onChange={(e) => setSelectedVoice(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 capitalize"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200"
                       >
-                        <option value="alloy">Alloy (Warm & Balanced)</option>
-                        <option value="kavya">Kavya (Expressive Kannada)</option>
-                        <option value="aarav">Aarav (Polite Hindi)</option>
-                        <option value="echo">Echo (Authoritative)</option>
+                        {(voices.length > 0
+                          ? voices
+                          : [
+                              { id: "alloy", name: "Alloy (Neutral & Balanced)" },
+                              { id: "echo", name: "Echo (Warm & Authoritative)" },
+                              { id: "shimmer", name: "Shimmer (Bright & Friendly)" },
+                              { id: "kannada_female", name: "Kavya (Kannada Native)" },
+                              { id: "hindi_male", name: "Aarav (Hindi Native)" },
+                            ]
+                        ).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -892,7 +1030,9 @@ export default function SchedulesPage() {
                     <span>Call Script</span>
                   </span>
                   <span className="text-[10px] font-semibold text-purple-600">
-                    Voice: {selectedVoice}
+                    {audioMode === "my_recording"
+                      ? `Recording: ${activeSelectedAudio?.title || "Not selected"}`
+                      : `Voice: ${selectedVoice}`}
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-800 dark:text-slate-200 italic leading-relaxed">
@@ -957,7 +1097,7 @@ export default function SchedulesPage() {
                 <div className="flex justify-between">
                   <span>Dispatch Engine:</span>
                   <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    Durable Queue + Celery/Worker
+                    Async Background Scheduler
                   </span>
                 </div>
               </div>
@@ -1093,15 +1233,15 @@ export default function SchedulesPage() {
                               <Eye className="w-4 h-4" />
                             </button>
 
-                            {/* Reschedule Button (eligible if not in progress) */}
-                            {item.status !== "IN_PROGRESS" && (
+                            {/* Reschedule Button (eligible only for unlogged pending/cancelled schedules) */}
+                            {["SCHEDULED", "QUEUED", "CANCELLED"].includes(item.status) && (
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const tz = item.timezone || userTimezone;
                                   setRescheduleTarget(item);
-                                  const d = new Date(item.scheduled_time);
-                                  setRescheduleDate(d.toISOString().slice(0, 10));
-                                  setRescheduleTime(d.toTimeString().slice(0, 5));
+                                  setRescheduleDate(formatDateInputInTz(item.scheduled_time, tz));
+                                  setRescheduleTime(formatTimeInputInTz(item.scheduled_time, tz));
                                 }}
                                 className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/60 hover:bg-brand-100 transition-colors"
                               >
@@ -1209,13 +1349,13 @@ export default function SchedulesPage() {
                 );
               }
 
-              const isToday =
-                day.toDateString() === new Date().toDateString();
+              const dayDateStr = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+              const isToday = dayDateStr === formatDateInputInTz(new Date(), userTimezone);
 
-              // Calls on this day
+              // Calls on this day matched in the call/user timezone
               const dayCalls = schedules.filter((s) => {
-                const sDate = new Date(s.scheduled_time);
-                return sDate.toDateString() === day.toDateString();
+                const tz = s.timezone || userTimezone;
+                return formatDateInputInTz(s.scheduled_time, tz) === dayDateStr;
               });
 
               return (

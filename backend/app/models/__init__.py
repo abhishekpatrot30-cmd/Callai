@@ -9,6 +9,29 @@ from backend.app.models.consent import ConsentRecord
 from backend.app.models.verification import VerificationCode, VerificationType
 from backend.app.models.role import Role, Permission, RolePermission
 from backend.app.models.telephony import ProviderWebhookEvent, CallAttempt
+from backend.app.models.automation import (
+    Automation,
+    AutomationJob,
+    AutomationFrequency,
+    AutomationStatus,
+    AutomationJobStatus,
+)
+from backend.app.models.assistant import UserPreference, Conversation, ConversationMessage
+from backend.app.models.intelligence import (
+    AssistantMemory,
+    Notification,
+    CallSummary,
+    InboundRoute,
+    MessageDispatch,
+)
+from backend.app.models.saas import (
+    Workspace,
+    WorkspaceMember,
+    CustomerCategory,
+    SubscriptionPlan,
+    Subscription,
+    UsageLedger,
+)
 
 __all__ = [
     "User",
@@ -29,5 +52,24 @@ __all__ = [
     "Permission",
     "RolePermission",
     "ProviderWebhookEvent",
-    "CallAttempt"
+    "CallAttempt",
+    "Automation",
+    "AutomationJob",
+    "AutomationFrequency",
+    "AutomationStatus",
+    "AutomationJobStatus",
+    "UserPreference",
+    "Conversation",
+    "ConversationMessage",
+    "AssistantMemory",
+    "Notification",
+    "CallSummary",
+    "InboundRoute",
+    "MessageDispatch",
+    "Workspace",
+    "WorkspaceMember",
+    "CustomerCategory",
+    "SubscriptionPlan",
+    "Subscription",
+    "UsageLedger",
 ]

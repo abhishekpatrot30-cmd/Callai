@@ -45,6 +45,8 @@ class Contact(Base):
     user = relationship("User", back_populates="contacts")
     schedules = relationship("CallSchedule", back_populates="contact", cascade="all, delete-orphan")
     call_logs = relationship("CallLog", back_populates="contact")
+    automations = relationship("Automation", back_populates="contact", cascade="all, delete-orphan")
+    automation_jobs = relationship("AutomationJob", back_populates="contact", cascade="all, delete-orphan")
 
     @property
     def contact_id(self) -> int:

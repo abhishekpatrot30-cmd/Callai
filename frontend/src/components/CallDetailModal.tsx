@@ -24,6 +24,7 @@ import {
   Hash
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { getSpeechLangTag } from "@/lib/timezone";
 
 interface CallDetailModalProps {
   callLogId: number | null;
@@ -31,23 +32,52 @@ interface CallDetailModalProps {
   onRetrySuccess?: () => void;
 }
 
+function parseActionItems(raw?: string | null): string[] {
+  if (!raw || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return parsed.map((item) => String(item).trim()).filter(Boolean);
+    }
+  } catch {
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const normalized = trimmed.replace(/'/g, '"');
+        const parsed = JSON.parse(normalized);
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => String(item).trim()).filter(Boolean);
+        }
+      } catch {
+        // Fall through to plain text display
+      }
+    }
+  }
+  return [trimmed];
+}
+
 export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: CallDetailModalProps) {
   const [detail, setDetail] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [retryMessage, setRetryMessage] = useState<string | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Audio Playback state
   const [isPlaying, setIsPlaying] = useState(false);
   const [playProgress, setPlayProgress] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (callLogId) {
+      setRetryFeedback(null);
       loadDetail(callLogId);
     } else {
       setDetail(null);
+      setRetryFeedback(null);
       stopAudio();
     }
     return () => {
@@ -58,6 +88,14 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
   const stopAudio = () => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (blobUrlRef.current) {
+      window.URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
     }
     if (timerRef.current) {
       clearInterval(timerRef.current);
@@ -84,25 +122,64 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
   const handleRetry = async () => {
     if (!detail) return;
     setRetrying(true);
-    setRetryMessage(null);
+    setRetryFeedback(null);
     try {
       await api.retryCall(detail.id);
-      setRetryMessage("Call successfully requeued for dispatch!");
+      setRetryFeedback({ type: "success", text: "Call successfully requeued for dispatch!" });
       if (onRetrySuccess) onRetrySuccess();
       setTimeout(() => {
         loadDetail(detail.id);
       }, 1000);
     } catch (e: any) {
-      setRetryMessage(e.message || "Failed to requeue call.");
+      setRetryFeedback({ type: "error", text: e.message || "Failed to requeue call." });
     } finally {
       setRetrying(false);
     }
   };
 
-  const toggleAudioPlayback = () => {
+  const handleSummarize = async () => {
+    if (!detail) return;
+    setSummarizing(true);
+    setRetryFeedback(null);
+    try {
+      await api.summarizeCallLog(detail.id);
+      setRetryFeedback({ type: "success", text: "AI summary and action items generated." });
+      await loadDetail(detail.id);
+      if (onRetrySuccess) onRetrySuccess();
+    } catch (e: any) {
+      setRetryFeedback({ type: "error", text: e.message || "Failed to summarize call." });
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const toggleAudioPlayback = async () => {
     if (isPlaying) {
       stopAudio();
       return;
+    }
+
+    const audioAssetId = detail?.audio_asset_id || detail?.schedule?.audio_asset_id;
+    if (audioAssetId) {
+      try {
+        const url = await api.fetchAudioBlobUrl(audioAssetId);
+        blobUrlRef.current = url;
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        setIsPlaying(true);
+        setPlayProgress(5);
+        audio.ontimeupdate = () => {
+          if (audio.duration > 0) {
+            setPlayProgress(Math.min(100, (audio.currentTime / audio.duration) * 100));
+          }
+        };
+        audio.onended = () => stopAudio();
+        audio.onerror = () => stopAudio();
+        await audio.play();
+        return;
+      } catch {
+        stopAudio();
+      }
     }
 
     const textToSpeak =
@@ -114,6 +191,7 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      utterance.lang = getSpeechLangTag(detail?.language || detail?.message?.language || detail?.schedule?.language);
       utterance.rate = 1.0;
       utterance.pitch = 1.0;
 
@@ -182,11 +260,12 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
     const isFailed = status === "FAILED";
     const isInProgress = status === "IN_PROGRESS";
     const isCancelled = status === "CANCELLED";
+    const isLiveDirect = detail?.telephony_provider === "live_console";
 
     return [
-      { key: "SCHEDULED", label: "Scheduled", done: true, current: false },
-      { key: "QUEUED", label: "Queued", done: true, current: false },
-      { key: "INITIATING", label: "Initiating", done: true, current: false },
+      { key: "SCHEDULED", label: isLiveDirect ? "Console Ready" : "Scheduled", done: true, current: false },
+      { key: "QUEUED", label: "Queued", done: !isCancelled, current: status === "QUEUED" },
+      { key: "INITIATING", label: "Initiating", done: !isCancelled, current: status === "INITIATING" },
       {
         key: "IN_PROGRESS",
         label: "In Progress",
@@ -265,10 +344,20 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
             </div>
           ) : detail ? (
             <>
-              {retryMessage && (
-                <div className="p-3 rounded-xl bg-brand-50 border border-brand-200 text-xs text-brand-800 dark:bg-brand-950/40 dark:text-brand-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-brand-600" />
-                  <span>{retryMessage}</span>
+              {retryFeedback && (
+                <div
+                  className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                    retryFeedback.type === "success"
+                      ? "bg-brand-50 border-brand-200 text-brand-800 dark:bg-brand-950/40 dark:text-brand-300"
+                      : "bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                  }`}
+                >
+                  {retryFeedback.type === "success" ? (
+                    <CheckCircle2 className="w-4 h-4 text-brand-600" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  )}
+                  <span>{retryFeedback.text}</span>
                 </div>
               )}
 
@@ -428,8 +517,8 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                       Associated Message Template
                     </h4>
-                    <span className="text-[11px] font-bold text-brand-600 dark:text-brand-400">
-                      {detail.message.target_language || "English"}
+                    <span className="text-[11px] font-bold uppercase text-brand-600 dark:text-brand-400">
+                      {detail.message.language || detail.language || "en"}
                     </span>
                   </div>
                   <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -466,15 +555,17 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
               </div>
 
               {/* Action Items */}
-              {detail.action_items && (
+              {parseActionItems(detail.action_items).length > 0 && (
                 <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 space-y-1.5">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
                     <CheckSquare className="w-4 h-4 text-emerald-500" />
                     Follow-up Action Items
                   </h4>
-                  <p className="text-xs text-slate-700 dark:text-slate-300">
-                    {detail.action_items}
-                  </p>
+                  <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 list-disc list-inside">
+                    {parseActionItems(detail.action_items).map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </>
@@ -482,8 +573,18 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
         </div>
 
         {/* Modal Footer Actions */}
-        <div className="sticky bottom-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div>
+        <div className="sticky bottom-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {detail && (
+              <button
+                onClick={handleSummarize}
+                disabled={summarizing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 transition-all shadow-sm disabled:opacity-50"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${summarizing ? "animate-spin" : ""}`} />
+                {summarizing ? "Analyzing..." : "Generate AI Summary"}
+              </button>
+            )}
             {detail?.status === "FAILED" && (
               <button
                 onClick={handleRetry}

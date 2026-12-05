@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
+import { zonedDateTimeToUtcIso, formatDateInputInTz } from "@/lib/timezone";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import ContactFormModal from "@/components/ContactFormModal";
 
@@ -43,7 +44,11 @@ export default function LiveCallsPage() {
 
   // Contacts state (strictly from database)
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [messages, setMessages] = useState<Array<{ id: number; title: string; content: string; language: string }>>([]);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
+  const [selectedMessageId, setSelectedMessageId] = useState<number | "">("");
+  const [selectedLanguage, setSelectedLanguage] = useState<"en" | "hi" | "kn">("en");
+  const [isDialingOutbound, setIsDialingOutbound] = useState(false);
   const [isLoadingContacts, setIsLoadingContacts] = useState(true);
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
 
@@ -92,12 +97,26 @@ export default function LiveCallsPage() {
   const loadContacts = useCallback(async () => {
     setIsLoadingContacts(true);
     try {
-      const data = await api.listContacts("", 0, 50);
+      const [data, msgList] = await Promise.all([
+        api.listContacts("", 0, 50),
+        api.listMessages().catch(() => []),
+      ]);
       setContacts(data || []);
+      setMessages(msgList || []);
       if (data && data.length > 0) {
-        setSelectedContact((prev) => prev && data.some((c: Contact) => c.id === prev.id) ? prev : data[0]);
+        setSelectedContact((prev) => {
+          const next = prev && data.some((c: Contact) => c.id === prev.id) ? prev : data[0];
+          const pref = (next.preferred_language || user?.preferred_language || "en").toLowerCase();
+          if (pref === "hi" || pref === "kn" || pref === "en") {
+            setSelectedLanguage(pref);
+          }
+          return next;
+        });
       } else {
         setSelectedContact(null);
+      }
+      if (msgList && msgList.length > 0) {
+        setSelectedMessageId((prev) => (prev && msgList.some((m: any) => m.id === prev) ? prev : msgList[0].id));
       }
     } catch (e: any) {
       if (e?.status === 401) {
@@ -108,7 +127,7 @@ export default function LiveCallsPage() {
     } finally {
       setIsLoadingContacts(false);
     }
-  }, [router]);
+  }, [router, user?.preferred_language]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -221,6 +240,7 @@ export default function LiveCallsPage() {
         duration_seconds: Math.max(1, callSeconds),
         transcript: fullTranscript || `Call completed with ${selectedContact.name}.`,
         summary: `Call with ${selectedContact.name} completed (${Math.max(1, callSeconds)}s).`,
+        language: selectedLanguage,
         status: "COMPLETED"
       });
       setCallCompletedData(savedLog);
@@ -231,20 +251,44 @@ export default function LiveCallsPage() {
     }
   };
 
+  const handleDialOutboundNow = async () => {
+    if (!selectedContact) {
+      setStatusMessage({ type: "error", text: "Please select a contact before placing an outbound call." });
+      return;
+    }
+    setIsDialingOutbound(true);
+    setStatusMessage(null);
+    try {
+      const res = await api.dialCallNow({
+        contact_id: selectedContact.id,
+        message_id: selectedMessageId ? Number(selectedMessageId) : null,
+        timezone: user?.timezone || "Asia/Kolkata",
+        language: selectedLanguage,
+        voice_identifier: user?.preferred_voice || "alloy",
+      });
+      setStatusMessage({
+        type: "success",
+        text: `Outbound call dispatched to ${selectedContact.name} (${res.telephony_session_id || "queued"}) — status: ${res.status}.`,
+      });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err?.message || "Failed to dispatch outbound call." });
+    } finally {
+      setIsDialingOutbound(false);
+    }
+  };
+
   const timeSlots = [
     "9:00 AM", "10:00 AM", "11:00 AM",
     "1:00 PM", "2:00 PM", "3:00 PM",
     "4:00 PM", "5:00 PM", "6:00 PM"
   ];
 
-  const parseSlotToDate = (baseDate: Date, slot: string) => {
+  const slotTo24Hour = (slot: string) => {
     const [timePart, meridiem] = slot.split(" ");
     let [hours, minutes] = timePart.split(":").map(Number);
     if (meridiem === "PM" && hours !== 12) hours += 12;
     if (meridiem === "AM" && hours === 12) hours = 0;
-    const d = new Date(baseDate);
-    d.setHours(hours, minutes, 0, 0);
-    return d;
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
   };
 
   const handleSelectSlot = async (slot: string) => {
@@ -255,14 +299,16 @@ export default function LiveCallsPage() {
     setIsBookingAppointment(true);
     setStatusMessage(null);
     try {
+      const userTz = user?.timezone || "Asia/Kolkata";
       const targetDay = upcomingDays[selectedDayIndex];
-      const scheduledTime = parseSlotToDate(targetDay.isoDate, slot);
+      const dateStr = formatDateInputInTz(targetDay.isoDate, userTz);
+      const utcIso = zonedDateTimeToUtcIso(dateStr, slotTo24Hour(slot), userTz);
 
       await api.scheduleCall({
         contact_id: selectedContact.id,
-        scheduled_time: scheduledTime.toISOString(),
-        timezone: user?.timezone || "Asia/Kolkata",
-        language: user?.preferred_language || "en",
+        scheduled_time: utcIso,
+        timezone: userTz,
+        language: selectedLanguage,
         voice_identifier: user?.preferred_voice || "alloy"
       });
 
@@ -326,14 +372,20 @@ export default function LiveCallsPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {contacts.length > 0 ? (
               <select
                 aria-label="Select contact"
                 value={selectedContact?.id ?? ""}
                 onChange={(e) => {
                   const found = contacts.find((c) => c.id === Number(e.target.value));
-                  if (found) setSelectedContact(found);
+                  if (found) {
+                    setSelectedContact(found);
+                    const pref = (found.preferred_language || user?.preferred_language || "en").toLowerCase();
+                    if (pref === "en" || pref === "hi" || pref === "kn") {
+                      setSelectedLanguage(pref);
+                    }
+                  }
                 }}
                 className="text-xs font-semibold px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none"
               >
@@ -345,6 +397,33 @@ export default function LiveCallsPage() {
               </select>
             ) : null}
 
+            <select
+              aria-label="Select call language"
+              value={selectedLanguage}
+              onChange={(e) => setSelectedLanguage(e.target.value as "en" | "hi" | "kn")}
+              className="text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none"
+            >
+              <option value="en">EN</option>
+              <option value="hi">HI</option>
+              <option value="kn">KN</option>
+            </select>
+
+            {messages.length > 0 && (
+              <select
+                aria-label="Select outbound message template"
+                value={selectedMessageId}
+                onChange={(e) => setSelectedMessageId(e.target.value ? Number(e.target.value) : "")}
+                className="text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none max-w-[180px]"
+              >
+                <option value="">Default Greeting</option>
+                {messages.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.title}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               type="button"
               onClick={() => setIsAddContactModalOpen(true)}
@@ -355,14 +434,25 @@ export default function LiveCallsPage() {
             </button>
 
             {!callActive && selectedContact && (
-              <button
-                type="button"
-                onClick={() => handleStartNewCall()}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs"
-              >
-                <PhoneCall className="w-3.5 h-3.5" />
-                <span>Start Call</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isDialingOutbound}
+                  onClick={handleDialOutboundNow}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs disabled:opacity-50"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>{isDialingOutbound ? "Dialing..." : "Place AI Call"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartNewCall()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs"
+                >
+                  <PhoneCall className="w-3.5 h-3.5" />
+                  <span>Start Call</span>
+                </button>
+              </>
             )}
           </div>
         </div>

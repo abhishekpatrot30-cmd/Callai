@@ -4,6 +4,37 @@ const API_BASE =
     ? "/api/v1"
     : `${(process.env.BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "")}/api/v1`);
 
+import type {
+  Automation,
+  AutomationCreatePayload,
+  AutomationJob,
+  AutomationJobListResponse,
+  AutomationListResponse,
+  AutomationMetrics,
+  AutomationWorkerMetrics,
+} from "@/types/automation";
+import type {
+  AssistantCommandResponse,
+  AssistantConfirmResponse,
+  AssistantMemory,
+  AssistantVoiceResponse,
+  CallSummary,
+  ConversationDetail,
+  ConversationSummary,
+  InboundRoute,
+  MessageDispatch,
+  NotificationItem,
+  NotificationListResponse,
+  Subscription,
+  SubscriptionPlan,
+  UsageSummary,
+  UserPreference,
+  UserPreferenceUpdatePayload,
+  Workspace,
+  WorkspaceAnalytics,
+  CustomerCategory,
+} from "@/types/assistant";
+
 export class ApiError extends Error {
   status: number;
   data: any;
@@ -194,8 +225,25 @@ export const api = {
   getCallMetrics: () => request<any>("/calls/metrics"),
   listSchedules: (status?: string) => request<any[]>(`/calls/schedules${status ? `?status_filter=${status}` : ""}`),
   scheduleCall: (data: any) => request<any>("/calls/schedule", { method: "POST", body: JSON.stringify(data) }),
+  dialCallNow: (data: {
+    contact_id: number;
+    message_id?: number | null;
+    audio_asset_id?: number | null;
+    timezone?: string;
+    language?: string;
+    voice_identifier?: string;
+  }) => request<any>("/calls/dial-now", { method: "POST", body: JSON.stringify(data) }),
+  updateSchedule: (id: number, data: any) => request<any>(`/calls/schedules/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   cancelSchedule: (id: number) => request<any>(`/calls/schedules/${id}`, { method: "DELETE" }),
   rescheduleCall: (id: number, data: any) => request<any>(`/calls/schedules/${id}/reschedule`, { method: "POST", body: JSON.stringify(data) }),
+  listConsentRecords: (contactId?: number) =>
+    request<any[]>(`/calls/consent${contactId ? `?contact_id=${contactId}` : ""}`),
+  updateConsent: (data: {
+    contact_id?: number;
+    phone_number?: string;
+    status: "GRANTED" | "REVOKED";
+    proof_notes?: string;
+  }) => request<any>("/calls/consent", { method: "POST", body: JSON.stringify(data) }),
   completeLiveCall: (data: any) => request<any>("/calls/live-complete", { method: "POST", body: JSON.stringify(data) }),
   getCallDetail: (id: number) => request<any>(`/calls/history/${id}`),
   exportCallHistory: () => request<any>("/calls/export-history"),
@@ -266,4 +314,200 @@ export const api = {
 
   // Analytics
   getAnalyticsSummary: () => request<any>("/analytics/summary"),
+
+  // Smart Automations
+  listAutomations: (params?: {
+    skip?: number;
+    limit?: number;
+    status_filter?: string;
+    frequency_filter?: string;
+    contact_id?: number;
+    search?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.skip !== undefined) q.append("skip", String(params.skip));
+    if (params?.limit !== undefined) q.append("limit", String(params.limit));
+    if (params?.status_filter && params.status_filter !== "ALL") q.append("status_filter", params.status_filter);
+    if (params?.frequency_filter && params.frequency_filter !== "ALL") q.append("frequency_filter", params.frequency_filter);
+    if (params?.contact_id !== undefined) q.append("contact_id", String(params.contact_id));
+    if (params?.search?.trim()) q.append("search", params.search.trim());
+    const qs = q.toString();
+    return request<AutomationListResponse>(`/automations${qs ? `?${qs}` : ""}`);
+  },
+  getAutomationMetrics: () => request<AutomationMetrics>("/automations/metrics"),
+  getAutomationWorkerMetrics: () => request<AutomationWorkerMetrics>("/automations/worker-metrics"),
+  getAutomation: (id: string) => request<Automation>(`/automations/${encodeURIComponent(id)}`),
+  createAutomation: (data: AutomationCreatePayload) =>
+    request<Automation>("/automations", { method: "POST", body: JSON.stringify(data) }),
+  approveAutomation: (id: string, data: { confirmed: boolean; approval_notes?: string }) =>
+    request<Automation>(`/automations/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  pauseAutomation: (id: string) =>
+    request<Automation>(`/automations/${encodeURIComponent(id)}/pause`, { method: "POST" }),
+  resumeAutomation: (id: string) =>
+    request<Automation>(`/automations/${encodeURIComponent(id)}/resume`, { method: "POST" }),
+  cancelAutomation: (id: string) =>
+    request<{ message: string }>(`/automations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listAutomationJobs: (
+    id: string,
+    params?: { skip?: number; limit?: number; status_filter?: string }
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.skip !== undefined) q.append("skip", String(params.skip));
+    if (params?.limit !== undefined) q.append("limit", String(params.limit));
+    if (params?.status_filter && params.status_filter !== "ALL") q.append("status_filter", params.status_filter);
+    const qs = q.toString();
+    return request<AutomationJobListResponse>(
+      `/automations/${encodeURIComponent(id)}/jobs${qs ? `?${qs}` : ""}`
+    );
+  },
+  retryAutomationJob: (
+    automationId: string,
+    jobId: string,
+    data?: { scheduled_for?: string; reason?: string }
+  ) =>
+    request<AutomationJob>(
+      `/automations/${encodeURIComponent(automationId)}/jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: "POST", body: JSON.stringify(data || {}) }
+    ),
+
+  // Personal AI Assistant & Preferences
+  getAssistantPreferences: () => request<UserPreference>("/assistant/preferences"),
+  updateAssistantPreferences: (data: UserPreferenceUpdatePayload) =>
+    request<UserPreference>("/assistant/preferences", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  sendAssistantCommand: (data: {
+    message: string;
+    conversation_id?: string;
+    language?: "en" | "hi" | "kn";
+    timezone?: string;
+  }) =>
+    request<AssistantCommandResponse>("/assistant/command", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  confirmAssistantAction: (data: {
+    message_id: string;
+    confirmed: boolean;
+    override_contact_id?: number;
+    override_message_text?: string;
+    override_scheduled_time?: string;
+  }) =>
+    request<AssistantConfirmResponse>("/assistant/confirm", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  listConversations: () => request<ConversationSummary[]>("/assistant/conversations"),
+  getConversation: (conversationId: string) =>
+    request<ConversationDetail>(`/assistant/conversations/${encodeURIComponent(conversationId)}`),
+  deleteConversation: (conversationId: string) =>
+    request<{ message: string }>(`/assistant/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    }),
+  sendAssistantVoice: async (formData: FormData): Promise<AssistantVoiceResponse> => {
+    return request<AssistantVoiceResponse>("/assistant/voice", {
+      method: "POST",
+      body: formData,
+    });
+  },
+  listAssistantMemories: (activeOnly: boolean = false) =>
+    request<AssistantMemory[]>(`/assistant/memory?active_only=${activeOnly}`),
+  createAssistantMemory: (data: {
+    category: "instruction" | "contact_note" | "schedule_rule";
+    memory_key: string;
+    content: string;
+    approved_by_user?: boolean;
+  }) =>
+    request<AssistantMemory>("/assistant/memory", {
+      method: "POST",
+      body: JSON.stringify({ ...data, approved_by_user: data.approved_by_user ?? true }),
+    }),
+  updateAssistantMemory: (
+    memoryId: string,
+    data: { category?: string; memory_key?: string; content?: string; is_active?: boolean }
+  ) =>
+    request<AssistantMemory>(`/assistant/memory/${encodeURIComponent(memoryId)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  deleteAssistantMemory: (memoryId: string) =>
+    request<{ message: string }>(`/assistant/memory/${encodeURIComponent(memoryId)}`, {
+      method: "DELETE",
+    }),
+  listNotifications: (params?: { skip?: number; limit?: number; unread_only?: boolean }) => {
+    const q = new URLSearchParams();
+    if (params?.skip !== undefined) q.append("skip", String(params.skip));
+    if (params?.limit !== undefined) q.append("limit", String(params.limit));
+    if (params?.unread_only) q.append("unread_only", "true");
+    const qs = q.toString();
+    return request<NotificationListResponse>(`/notifications${qs ? `?${qs}` : ""}`);
+  },
+  markNotificationRead: (notificationId: string) =>
+    request<NotificationItem>(`/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: "POST",
+    }),
+  markAllNotificationsRead: () =>
+    request<{ marked_read: number }>("/notifications/read-all", { method: "POST" }),
+  summarizeCallLog: (callLogId: number) =>
+    request<CallSummary>(`/calls/history/${callLogId}/summarize`, { method: "POST" }),
+  searchCallHistory: (q: string) =>
+    request<any[]>(`/calls/history/search?q=${encodeURIComponent(q)}`),
+  synthesizeAudio: (data: { title: string; text: string; language: "en" | "hi" | "kn"; voice_identifier: string }) =>
+    request<any>("/audio/synthesize", { method: "POST", body: JSON.stringify(data) }),
+  listInboundRoutes: () => request<InboundRoute[]>("/assistant/inbound-routes"),
+  createInboundRoute: (data: {
+    phone_number: string;
+    language: "en" | "hi" | "kn";
+    greeting_en?: string;
+    greeting_hi?: string;
+    greeting_kn?: string;
+  }) =>
+    request<InboundRoute>("/assistant/inbound-routes", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  deleteInboundRoute: (routeId: string) =>
+    request<{ message: string }>(`/assistant/inbound-routes/${encodeURIComponent(routeId)}`, {
+      method: "DELETE",
+    }),
+  listMessageDispatches: () => request<MessageDispatch[]>("/assistant/dispatches"),
+
+  // Workspaces (Business Communication)
+  listWorkspaces: () => request<Workspace[]>("/workspaces"),
+  createWorkspace: (data: {
+    name: string;
+    mode: "personal" | "business";
+    default_language: "en" | "hi" | "kn";
+    timezone: string;
+  }) =>
+    request<Workspace>("/workspaces", { method: "POST", body: JSON.stringify(data) }),
+  addWorkspaceMember: (workspaceId: string, data: { email: string; role: "ADMIN" | "MEMBER" }) =>
+    request<any>(`/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  listWorkspaceCategories: (workspaceId: string) =>
+    request<CustomerCategory[]>(`/workspaces/${encodeURIComponent(workspaceId)}/categories`),
+  createWorkspaceCategory: (workspaceId: string, data: { name: string; description?: string }) =>
+    request<CustomerCategory>(`/workspaces/${encodeURIComponent(workspaceId)}/categories`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  getWorkspaceAnalytics: (workspaceId: string) =>
+    request<WorkspaceAnalytics>(`/workspaces/${encodeURIComponent(workspaceId)}/analytics`),
+
+  // Subscriptions & Usage Accounting
+  listSubscriptionPlans: () => request<SubscriptionPlan[]>("/subscriptions/plans"),
+  getMySubscription: () => request<Subscription>("/subscriptions/me"),
+  selectSubscriptionPlan: (planCode: string) =>
+    request<Subscription>("/subscriptions/select-plan", {
+      method: "POST",
+      body: JSON.stringify({ plan_code: planCode }),
+    }),
+  getUsageSummary: () => request<UsageSummary>("/usage/summary"),
+  getAdminMonitoring: () => request<any>("/admin/monitoring"),
 };

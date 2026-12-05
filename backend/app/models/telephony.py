@@ -30,4 +30,5 @@ class CallAttempt(Base):
     ended_at = Column(DateTime(timezone=True), nullable=True)
 
     schedule = relationship("CallSchedule", back_populates="attempts")
+    automation_jobs = relationship("AutomationJob", back_populates="call_attempt")
 

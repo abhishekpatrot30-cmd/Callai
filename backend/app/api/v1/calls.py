@@ -1,14 +1,16 @@
 import io
 import csv
+import json
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 
 from backend.app.api.deps import get_current_user
+from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.models.user import User
 from backend.app.models.contact import Contact
@@ -16,20 +18,73 @@ from backend.app.models.message import Message
 from backend.app.models.audio import AudioAsset
 from backend.app.models.call import CallSchedule, CallLog, CallStatus
 from backend.app.models.consent import ConsentRecord
+from backend.app.models.telephony import CallAttempt
 from backend.app.schemas.call import (
     CallScheduleCreate,
+    CallDialNowRequest,
     CallScheduleUpdate,
     CallScheduleResponse,
     CallLogResponse,
     CallMetricsResponse,
     LiveCallComplete,
-    CallRescheduleRequest
+    CallRescheduleRequest,
+    ConsentUpdateRequest,
+    ConsentRecordResponse,
 )
 from backend.app.services.telephony_service import TelephonyService
 from backend.app.services.audit_service import AuditService
 from backend.app.services.ai_service import AIService
 
 router = APIRouter()
+
+DEFAULT_GREETINGS = {
+    "en": "Hello, this is CallMate AI calling with a scheduled message.",
+    "hi": "नमस्ते, यह कॉलमेट एआई का एक निर्धारित संदेश है।",
+    "kn": "ನಮಸ್ಕಾರ, ಇದು ಕಾಲ್‌ಮೇಟ್ ಎಐ ಮೂಲಕ ನಿಗದಿತ ಸಂದೇಶವಾಗಿದೆ.",
+}
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _schedule_load_options():
+    return (
+        selectinload(CallSchedule.contact),
+        selectinload(CallSchedule.message),
+        selectinload(CallSchedule.audio_asset),
+    )
+
+
+async def _ensure_outbound_consent_not_revoked(
+    db: AsyncSession,
+    user_id: int,
+    contact_id: Optional[int],
+    phone_number: str,
+) -> None:
+    filters = [
+        ConsentRecord.user_id == user_id,
+        ConsentRecord.consent_type == "OUTBOUND_AI_CALL",
+    ]
+    if contact_id:
+        filters.append(or_(ConsentRecord.contact_id == contact_id, ConsentRecord.phone_number == phone_number))
+    else:
+        filters.append(ConsentRecord.phone_number == phone_number)
+
+    res = await db.execute(
+        select(ConsentRecord)
+        .where(*filters)
+        .order_by(ConsentRecord.id.desc())
+        .limit(1)
+    )
+    latest = res.scalars().first()
+    if latest and (latest.status or "").upper() == "REVOKED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Outbound AI call consent has been revoked for this contact. Grant consent again before calling.",
+        )
 
 @router.get("/metrics", response_model=CallMetricsResponse)
 async def get_user_call_metrics(
@@ -81,6 +136,7 @@ async def get_user_call_metrics(
 @router.post("/schedule", response_model=CallScheduleResponse, status_code=status.HTTP_201_CREATED)
 async def create_call_schedule(
     schedule_in: CallScheduleCreate,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -91,6 +147,9 @@ async def create_call_schedule(
     contact = c_res.scalars().first()
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
+
+    # Ensure outbound call consent has not been revoked for this recipient
+    await _ensure_outbound_consent_not_revoked(db, current_user.id, contact.id, contact.phone)
 
     # If message_id provided, verify ownership
     if schedule_in.message_id:
@@ -110,24 +169,23 @@ async def create_call_schedule(
         if not audio:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio asset not found")
 
-    # Validate future scheduling
+    # Validate future scheduling and normalize to UTC
     now = datetime.now(timezone.utc)
-    target_time = schedule_in.scheduled_time
-    if target_time.tzinfo is None:
-        target_time = target_time.replace(tzinfo=timezone.utc)
+    target_time = _normalize_utc(schedule_in.scheduled_time)
     if target_time < now - timedelta(minutes=2):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Scheduled time must be in the future."
         )
 
-    # Duplicate check: same contact at approximately the same minute
+    # Duplicate check: same contact within the same minute
     dup_res = await db.execute(
         select(CallSchedule).where(
             CallSchedule.user_id == current_user.id,
             CallSchedule.contact_id == schedule_in.contact_id,
-            CallSchedule.status == CallStatus.SCHEDULED,
-            CallSchedule.scheduled_time == schedule_in.scheduled_time
+            CallSchedule.status.in_([CallStatus.SCHEDULED, CallStatus.QUEUED]),
+            CallSchedule.scheduled_time >= target_time - timedelta(seconds=59),
+            CallSchedule.scheduled_time <= target_time + timedelta(seconds=59),
         )
     )
     if dup_res.scalars().first():
@@ -141,14 +199,14 @@ async def create_call_schedule(
         contact_id=schedule_in.contact_id,
         message_id=schedule_in.message_id,
         audio_asset_id=schedule_in.audio_asset_id,
-        scheduled_time=schedule_in.scheduled_time,
-        timezone=schedule_in.timezone,
+        scheduled_time=target_time,
+        timezone=schedule_in.timezone or current_user.timezone or "Asia/Kolkata",
         language=schedule_in.language,
         voice_identifier=schedule_in.voice_identifier,
         status=CallStatus.SCHEDULED
     )
     db.add(schedule)
-    
+
     # Regulatory compliance: store consent audit record
     consent_entry = ConsentRecord(
         user_id=current_user.id,
@@ -157,10 +215,11 @@ async def create_call_schedule(
         consent_type="OUTBOUND_AI_CALL",
         status="GRANTED",
         consent_channel="WEB_PORTAL",
+        ip_address=request.client.host if request.client else None,
         proof_notes=f"User initiated outbound automated call scheduling to contact {contact.name}"
     )
     db.add(consent_entry)
-    
+
     await db.commit()
     await db.refresh(schedule)
 
@@ -170,17 +229,265 @@ async def create_call_schedule(
         actor_id=current_user.id,
         actor_email=current_user.email,
         target_type="CALL_SCHEDULE",
-        target_id=schedule.id,
+        target_id=str(schedule.id),
         details=f"Scheduled call for contact {contact.name} ({contact.phone})"
     )
 
     # Reload with relations
     res = await db.execute(
         select(CallSchedule)
-        .options(selectinload(CallSchedule.contact), selectinload(CallSchedule.message))
+        .options(*_schedule_load_options())
         .where(CallSchedule.id == schedule.id)
     )
     return res.scalars().first()
+
+
+@router.post("/dial-now", response_model=CallScheduleResponse, status_code=status.HTTP_201_CREATED)
+async def dial_call_now(
+    dial_in: CallDialNowRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Immediately initiates a real outbound call (Twilio or Mock fallback) for the user's contact."""
+    c_res = await db.execute(
+        select(Contact).where(Contact.id == dial_in.contact_id, Contact.user_id == current_user.id)
+    )
+    contact = c_res.scalars().first()
+    if not contact:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
+
+    await _ensure_outbound_consent_not_revoked(db, current_user.id, contact.id, contact.phone)
+
+    msg = None
+    if dial_in.message_id:
+        m_res = await db.execute(
+            select(Message).where(Message.id == dial_in.message_id, Message.user_id == current_user.id)
+        )
+        msg = m_res.scalars().first()
+        if not msg:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+    audio = None
+    if dial_in.audio_asset_id:
+        a_res = await db.execute(
+            select(AudioAsset).where(AudioAsset.id == dial_in.audio_asset_id, AudioAsset.user_id == current_user.id)
+        )
+        audio = a_res.scalars().first()
+        if not audio:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio asset not found")
+
+    now = datetime.now(timezone.utc)
+    configured_provider = (settings.TELEPHONY_PROVIDER or "mock").strip().lower()
+
+    schedule = CallSchedule(
+        user_id=current_user.id,
+        contact_id=contact.id,
+        message_id=dial_in.message_id,
+        audio_asset_id=dial_in.audio_asset_id,
+        scheduled_time=now,
+        timezone=dial_in.timezone or current_user.timezone or "Asia/Kolkata",
+        language=dial_in.language,
+        voice_identifier=dial_in.voice_identifier,
+        status=CallStatus.INITIATING,
+        attempts_count=1,
+    )
+    db.add(schedule)
+    db.add(
+        ConsentRecord(
+            user_id=current_user.id,
+            contact_id=contact.id,
+            phone_number=contact.phone,
+            consent_type="OUTBOUND_AI_CALL",
+            status="GRANTED",
+            consent_channel="WEB_PORTAL",
+            ip_address=request.client.host if request.client else None,
+            proof_notes=f"User initiated immediate outbound call to contact {contact.name}",
+        )
+    )
+    await db.commit()
+    await db.refresh(schedule)
+
+    attempt = CallAttempt(
+        schedule_id=schedule.id,
+        attempt_number=1,
+        telephony_provider=configured_provider,
+        status="INITIATING",
+        attempted_at=now,
+    )
+    db.add(attempt)
+    await db.commit()
+
+    message_content = (
+        msg.content
+        if msg and msg.content
+        else DEFAULT_GREETINGS.get(dial_in.language.lower(), DEFAULT_GREETINGS["en"])
+    )
+
+    telephony_result = await TelephonyService.initiate_call(
+        to_phone=contact.phone,
+        message_text=message_content,
+        voice_id=dial_in.voice_identifier,
+        language=dial_in.language,
+        schedule_id=schedule.id,
+    )
+
+    finished_at = datetime.now(timezone.utc)
+    provider_used = telephony_result.get("provider", configured_provider)
+
+    if telephony_result.get("success"):
+        schedule.telephony_session_id = telephony_result.get("call_sid")
+        attempt.telephony_provider = provider_used
+        attempt.provider_call_sid = schedule.telephony_session_id
+        if provider_used == "mock":
+            est_duration = (
+                round(float(audio.duration_seconds), 1)
+                if audio and audio.duration_seconds
+                else round(max(3.0, len(message_content) / 14.0), 1)
+            )
+            schedule.status = CallStatus.COMPLETED
+            attempt.status = "COMPLETED"
+            attempt.ended_at = finished_at
+            db.add(
+                CallLog(
+                    user_id=current_user.id,
+                    schedule_id=schedule.id,
+                    contact_id=contact.id,
+                    message_id=dial_in.message_id,
+                    audio_asset_id=dial_in.audio_asset_id,
+                    language=dial_in.language,
+                    recipient_phone=contact.phone,
+                    telephony_provider="mock",
+                    telephony_call_sid=schedule.telephony_session_id,
+                    status=CallStatus.COMPLETED,
+                    duration_seconds=est_duration,
+                    transcript=message_content,
+                    summary=f"Completed immediate simulated outbound call in {dial_in.language.upper()} to {contact.name}.",
+                    action_items=json.dumps([]),
+                    started_at=now,
+                    ended_at=finished_at,
+                )
+            )
+        else:
+            schedule.status = CallStatus.IN_PROGRESS
+            attempt.status = "IN_PROGRESS"
+    else:
+        error_msg = telephony_result.get("error", "Carrier dispatch rejected")
+        schedule.status = CallStatus.FAILED
+        attempt.telephony_provider = provider_used
+        attempt.status = "FAILED"
+        attempt.error_message = error_msg
+        attempt.ended_at = finished_at
+        db.add(
+            CallLog(
+                user_id=current_user.id,
+                schedule_id=schedule.id,
+                contact_id=contact.id,
+                message_id=dial_in.message_id,
+                audio_asset_id=dial_in.audio_asset_id,
+                language=dial_in.language,
+                recipient_phone=contact.phone,
+                telephony_provider=provider_used,
+                telephony_call_sid=schedule.telephony_session_id or f"FAIL_{schedule.id}",
+                status=CallStatus.FAILED,
+                duration_seconds=0.0,
+                failure_reason=error_msg,
+                started_at=now,
+                ended_at=finished_at,
+            )
+        )
+
+    await db.commit()
+    await AuditService.log_action(
+        db=db,
+        action="CALL_DIAL_NOW",
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        target_type="CALL_SCHEDULE",
+        target_id=str(schedule.id),
+        details=f"Immediate outbound call to {contact.name} ({contact.phone}) via {provider_used}: {schedule.status.value}",
+    )
+
+    if not telephony_result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=telephony_result.get("error", "Failed to initiate outbound call"),
+        )
+
+    res = await db.execute(
+        select(CallSchedule).options(*_schedule_load_options()).where(CallSchedule.id == schedule.id)
+    )
+    return res.scalars().first()
+
+
+@router.get("/consent", response_model=List[ConsentRecordResponse])
+async def list_consent_records(
+    contact_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists outbound AI call consent records owned by the current user."""
+    query = select(ConsentRecord).where(ConsentRecord.user_id == current_user.id)
+    if contact_id is not None:
+        query = query.where(ConsentRecord.contact_id == contact_id)
+    res = await db.execute(query.order_by(ConsentRecord.id.desc()).limit(100))
+    return res.scalars().all()
+
+
+@router.post("/consent", response_model=ConsentRecordResponse, status_code=status.HTTP_201_CREATED)
+async def update_consent_record(
+    consent_in: ConsentUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Grants or revokes outbound AI call consent for a user's contact or phone number."""
+    contact = None
+    phone_number = (consent_in.phone_number or "").strip()
+
+    if consent_in.contact_id is not None:
+        c_res = await db.execute(
+            select(Contact).where(Contact.id == consent_in.contact_id, Contact.user_id == current_user.id)
+        )
+        contact = c_res.scalars().first()
+        if not contact:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
+        if not phone_number:
+            phone_number = contact.phone
+
+    if not phone_number:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either contact_id or phone_number is required.",
+        )
+
+    now = datetime.now(timezone.utc)
+    record = ConsentRecord(
+        user_id=current_user.id,
+        contact_id=contact.id if contact else None,
+        phone_number=phone_number,
+        consent_type=consent_in.consent_type,
+        status=consent_in.status,
+        consent_channel="WEB_PORTAL",
+        ip_address=request.client.host if request.client else None,
+        proof_notes=consent_in.proof_notes or f"User updated consent status to {consent_in.status}",
+        granted_at=now,
+        revoked_at=now if consent_in.status == "REVOKED" else None,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+
+    await AuditService.log_action(
+        db=db,
+        action=f"CONSENT_{consent_in.status}",
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        target_type="CONSENT_RECORD",
+        target_id=str(record.id),
+        details=f"Consent {consent_in.status} for {phone_number}",
+    )
+    return record
 
 @router.get("/schedules", response_model=List[CallScheduleResponse])
 async def list_schedules(
@@ -190,7 +497,7 @@ async def list_schedules(
 ):
     query = (
         select(CallSchedule)
-        .options(selectinload(CallSchedule.contact), selectinload(CallSchedule.message))
+        .options(*_schedule_load_options())
         .where(CallSchedule.user_id == current_user.id)
     )
     if status_filter and status_filter.strip().upper() != "ALL":
@@ -206,6 +513,67 @@ async def list_schedules(
     query = query.order_by(CallSchedule.scheduled_time.asc())
     res = await db.execute(query)
     return res.scalars().all()
+
+
+@router.patch("/schedules/{schedule_id}", response_model=CallScheduleResponse)
+async def update_schedule(
+    schedule_id: int,
+    schedule_in: CallScheduleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Updates an unlogged pending call schedule belonging to the authenticated user."""
+    res = await db.execute(
+        select(CallSchedule).where(CallSchedule.id == schedule_id, CallSchedule.user_id == current_user.id)
+    )
+    schedule = res.scalars().first()
+    if not schedule:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled call not found")
+
+    if schedule.status in (CallStatus.IN_PROGRESS, CallStatus.COMPLETED, CallStatus.FAILED):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot modify a call schedule with status {schedule.status.value}.",
+        )
+
+    if schedule_in.scheduled_time is not None:
+        new_time = _normalize_utc(schedule_in.scheduled_time)
+        if new_time < datetime.now(timezone.utc) - timedelta(minutes=2):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Scheduled time must be in the future.",
+            )
+        schedule.scheduled_time = new_time
+    if schedule_in.timezone is not None:
+        schedule.timezone = schedule_in.timezone
+    if schedule_in.language is not None:
+        schedule.language = schedule_in.language
+    if schedule_in.voice_identifier is not None:
+        schedule.voice_identifier = schedule_in.voice_identifier
+    if schedule_in.status is not None:
+        if schedule_in.status not in (CallStatus.SCHEDULED, CallStatus.CANCELLED):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Schedule status can only be updated to SCHEDULED or CANCELLED.",
+            )
+        schedule.status = schedule_in.status
+
+    await db.commit()
+    await db.refresh(schedule)
+    await AuditService.log_action(
+        db=db,
+        action="CALL_SCHEDULE_UPDATED",
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        target_type="CALL_SCHEDULE",
+        target_id=str(schedule.id),
+        details=f"Updated call schedule #{schedule.id}",
+    )
+    reloaded = await db.execute(
+        select(CallSchedule).options(*_schedule_load_options()).where(CallSchedule.id == schedule.id)
+    )
+    return reloaded.scalars().first()
+
 
 @router.delete("/schedules/{schedule_id}", status_code=status.HTTP_200_OK)
 async def cancel_schedule(
@@ -227,6 +595,7 @@ async def cancel_schedule(
         )
         
     schedule.status = CallStatus.CANCELLED
+    schedule.next_retry_at = None
     await db.commit()
     
     await AuditService.log_action(
@@ -235,10 +604,11 @@ async def cancel_schedule(
         actor_id=current_user.id,
         actor_email=current_user.email,
         target_type="CALL_SCHEDULE",
-        target_id=schedule.id,
+        target_id=str(schedule.id),
         details="User cancelled scheduled call"
     )
     return {"message": "Call schedule has been cancelled successfully."}
+
 
 @router.post("/schedules/{schedule_id}/reschedule", response_model=CallScheduleResponse)
 async def reschedule_call(
@@ -247,24 +617,34 @@ async def reschedule_call(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Reschedules an eligible call to a new future time in the user's timezone."""
+    """Reschedules an eligible unlogged call to a new future time in the user's timezone."""
     res = await db.execute(
-        select(CallSchedule).where(CallSchedule.id == schedule_id, CallSchedule.user_id == current_user.id)
+        select(CallSchedule)
+        .options(selectinload(CallSchedule.contact))
+        .where(CallSchedule.id == schedule_id, CallSchedule.user_id == current_user.id)
     )
     schedule = res.scalars().first()
     if not schedule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled call not found")
 
-    if schedule.status == CallStatus.IN_PROGRESS:
+    if schedule.status in (CallStatus.IN_PROGRESS, CallStatus.COMPLETED):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot reschedule a call that is currently in progress."
+            detail=f"Cannot reschedule a call that is {schedule.status.value}."
         )
 
+    existing_log_res = await db.execute(select(CallLog).where(CallLog.schedule_id == schedule.id))
+    if existing_log_res.scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Calls with an existing history log cannot be rescheduled in place; please retry from Call History."
+        )
+
+    if schedule.contact:
+        await _ensure_outbound_consent_not_revoked(db, current_user.id, schedule.contact_id, schedule.contact.phone)
+
     now = datetime.now(timezone.utc)
-    new_time = reschedule_in.scheduled_time
-    if new_time.tzinfo is None:
-        new_time = new_time.replace(tzinfo=timezone.utc)
+    new_time = _normalize_utc(reschedule_in.scheduled_time)
     if new_time < now - timedelta(minutes=2):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -277,7 +657,7 @@ async def reschedule_call(
         schedule.timezone = reschedule_in.timezone
     schedule.status = CallStatus.SCHEDULED
     schedule.attempts_count = 0
-    schedule.rescheduled_from_id = schedule.id
+    schedule.next_retry_at = None
 
     await db.commit()
     await db.refresh(schedule)
@@ -288,13 +668,13 @@ async def reschedule_call(
         actor_id=current_user.id,
         actor_email=current_user.email,
         target_type="CALL_SCHEDULE",
-        target_id=schedule.id,
+        target_id=str(schedule.id),
         details=f"Rescheduled call #{schedule.id} from {old_time.isoformat()} to {new_time.isoformat()} ({schedule.timezone}). Reason: {reschedule_in.reason or 'User requested'}"
     )
 
     reloaded = await db.execute(
         select(CallSchedule)
-        .options(selectinload(CallSchedule.contact), selectinload(CallSchedule.message))
+        .options(*_schedule_load_options())
         .where(CallSchedule.id == schedule.id)
     )
     return reloaded.scalars().first()
@@ -343,6 +723,52 @@ async def export_call_history(
         headers={"Content-Disposition": f"attachment; filename=callmate_history_{current_user.id}.csv"}
     )
 
+@router.get("/history/search", response_model=List[CallLogResponse])
+async def search_call_history(
+    q: str = Query(..., min_length=1, max_length=200),
+    limit: int = Query(30, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Search user-owned call logs by contact, phone, transcript, or AI summary."""
+    pattern = f"%{q.strip()}%"
+    query = (
+        select(CallLog)
+        .outerjoin(Contact, CallLog.contact_id == Contact.id)
+        .options(
+            selectinload(CallLog.contact),
+            selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
+        )
+        .where(
+            CallLog.user_id == current_user.id,
+            or_(
+                CallLog.recipient_phone.ilike(pattern),
+                CallLog.transcript.ilike(pattern),
+                CallLog.summary.ilike(pattern),
+                CallLog.failure_reason.ilike(pattern),
+                Contact.name.ilike(pattern),
+            ),
+        )
+        .order_by(CallLog.created_at.desc())
+        .limit(limit)
+    )
+    res = await db.execute(query)
+    return res.scalars().all()
+
+@router.post("/history/{call_log_id}/summarize")
+async def summarize_call_log(
+    call_log_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generates and persists a consent-verified CallSummary for a user-owned call."""
+    from backend.app.services.summary_service import generate_and_save_call_summary
+    return await generate_and_save_call_summary(db, user_id=current_user.id, call_log_id=call_log_id)
+
 @router.get("/history/{call_log_id}", response_model=CallLogResponse)
 async def get_call_history_detail(
     call_log_id: int,
@@ -355,8 +781,10 @@ async def get_call_history_detail(
         .options(
             selectinload(CallLog.contact),
             selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
             selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
-            selectinload(CallLog.schedule).selectinload(CallSchedule.message)
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
         )
         .where(CallLog.id == call_log_id, CallLog.user_id == current_user.id)
     )
@@ -379,8 +807,10 @@ async def list_call_history(
         .options(
             selectinload(CallLog.contact),
             selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
             selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
-            selectinload(CallLog.schedule).selectinload(CallSchedule.message)
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
         )
         .where(CallLog.user_id == current_user.id)
     )
@@ -407,35 +837,95 @@ async def retry_call(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Safely creates a new call schedule for a previously failed call."""
+    """Safely creates a new call schedule for a previously failed call while inheriting language, voice, and audio settings."""
     res = await db.execute(
-        select(CallLog).where(CallLog.id == call_log_id, CallLog.user_id == current_user.id)
+        select(CallLog)
+        .options(
+            selectinload(CallLog.schedule),
+            selectinload(CallLog.message),
+        )
+        .where(CallLog.id == call_log_id, CallLog.user_id == current_user.id)
     )
     log = res.scalars().first()
-    if not log or not log.contact_id:
+    if not log:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eligible call record not found for retry")
-        
+
+    contact_id = log.contact_id
+    phone_number = log.recipient_phone
+    if contact_id:
+        c_res = await db.execute(
+            select(Contact).where(Contact.id == contact_id, Contact.user_id == current_user.id)
+        )
+        contact = c_res.scalars().first()
+        if not contact:
+            contact_id = None
+        else:
+            phone_number = contact.phone
+
+    if not contact_id and phone_number:
+        c_res = await db.execute(
+            select(Contact).where(Contact.user_id == current_user.id, Contact.phone == phone_number)
+        )
+        contact = c_res.scalars().first()
+        if contact:
+            contact_id = contact.id
+
+    if not contact_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Original contact is no longer in your address book; recreate the contact before retrying.",
+        )
+
+    await _ensure_outbound_consent_not_revoked(db, current_user.id, contact_id, phone_number)
+
+    orig_schedule = log.schedule
+    retry_language = (
+        (orig_schedule.language if orig_schedule and orig_schedule.language else None)
+        or log.language
+        or (log.message.language if log.message and log.message.language else None)
+        or current_user.preferred_language
+        or "en"
+    )
+    retry_voice = (
+        (orig_schedule.voice_identifier if orig_schedule and orig_schedule.voice_identifier else None)
+        or current_user.preferred_voice
+        or "alloy"
+    )
+    retry_audio_id = (orig_schedule.audio_asset_id if orig_schedule else None) or log.audio_asset_id
+    retry_timezone = (orig_schedule.timezone if orig_schedule and orig_schedule.timezone else None) or current_user.timezone or "Asia/Kolkata"
+
     new_schedule = CallSchedule(
         user_id=current_user.id,
-        contact_id=log.contact_id,
+        contact_id=contact_id,
         message_id=log.message_id,
+        audio_asset_id=retry_audio_id,
         scheduled_time=datetime.now(timezone.utc),
-        timezone="Asia/Kolkata",
+        timezone=retry_timezone,
         status=CallStatus.SCHEDULED,
-        language="en",
-        voice_identifier="alloy"
+        language=retry_language,
+        voice_identifier=retry_voice,
+        rescheduled_from_id=orig_schedule.id if orig_schedule else None,
     )
     db.add(new_schedule)
     await db.commit()
     await db.refresh(new_schedule)
-    
-    # Reload with relations
-    res = await db.execute(
+
+    await AuditService.log_action(
+        db=db,
+        action="CALL_RETRIED",
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        target_type="CALL_SCHEDULE",
+        target_id=str(new_schedule.id),
+        details=f"Created retry schedule #{new_schedule.id} from call log #{log.id}",
+    )
+
+    reloaded = await db.execute(
         select(CallSchedule)
-        .options(selectinload(CallSchedule.contact), selectinload(CallSchedule.message))
+        .options(*_schedule_load_options())
         .where(CallSchedule.id == new_schedule.id)
     )
-    return res.scalars().first()
+    return reloaded.scalars().first()
 
 @router.post("/live-complete", response_model=CallLogResponse, status_code=status.HTTP_201_CREATED)
 async def complete_live_call(
@@ -448,11 +938,27 @@ async def complete_live_call(
     transcript, and automatic AI summary/action item extraction.
     """
     contact = None
-    if call_data.contact_id:
+    if call_data.contact_id is not None:
         c_res = await db.execute(
             select(Contact).where(Contact.id == call_data.contact_id, Contact.user_id == current_user.id)
         )
         contact = c_res.scalars().first()
+        if not contact:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
+
+    from backend.app.schemas.contact import normalize_phone_number
+    raw_phone = call_data.recipient_phone or (contact.phone if contact else "")
+    try:
+        resolved_phone = normalize_phone_number(raw_phone)
+    except ValueError:
+        resolved_phone = (raw_phone or "").strip()
+
+    await _ensure_outbound_consent_not_revoked(
+        db=db,
+        user_id=current_user.id,
+        contact_id=contact.id if contact else None,
+        phone_number=resolved_phone,
+    )
 
     summary = call_data.summary
     action_items = call_data.action_items
@@ -461,7 +967,7 @@ async def complete_live_call(
         if not summary:
             summary = ai_extracted["summary"]
         if not action_items:
-            action_items = str(ai_extracted["action_items"])
+            action_items = json.dumps(ai_extracted["action_items"])
 
     now = datetime.now(timezone.utc)
     started_at = datetime.fromtimestamp(now.timestamp() - max(call_data.duration_seconds, 1.0), tz=timezone.utc)
@@ -469,7 +975,8 @@ async def complete_live_call(
     call_log = CallLog(
         user_id=current_user.id,
         contact_id=contact.id if contact else None,
-        recipient_phone=call_data.recipient_phone,
+        language=call_data.language or current_user.preferred_language or "en",
+        recipient_phone=resolved_phone,
         telephony_provider="live_console",
         telephony_call_sid=f"LIVE_{uuid.uuid4().hex[:20]}",
         status=call_data.status,
@@ -490,7 +997,7 @@ async def complete_live_call(
         actor_id=current_user.id,
         actor_email=current_user.email,
         target_type="CALL_LOG",
-        target_id=call_log.id,
+        target_id=str(call_log.id),
         details=f"Live call completed for {call_data.recipient_phone} ({call_data.duration_seconds:.1f}s)"
     )
 
@@ -499,8 +1006,10 @@ async def complete_live_call(
         .options(
             selectinload(CallLog.contact),
             selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
             selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
-            selectinload(CallLog.schedule).selectinload(CallSchedule.message)
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
         )
         .where(CallLog.id == call_log.id)
     )

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { api } from "@/lib/api";
 import {
   LayoutDashboard,
   Users,
@@ -17,7 +18,14 @@ import {
   Menu,
   X,
   PlusCircle,
-  PhoneCall
+  PhoneCall,
+  Zap,
+  Bot,
+  SlidersHorizontal,
+  MessageSquare,
+  Bell,
+  BarChart3,
+  CreditCard
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
@@ -29,20 +37,37 @@ export default function DashboardSidebar({ onQuickAddContact }: DashboardSidebar
   const pathname = usePathname();
   const { user, logout, isAdmin } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+
+  useEffect(() => {
+    if (!user) return;
+    api
+      .listNotifications({ unread_only: true, limit: 1 })
+      .then((res) => setUnreadNotifications(res.unread_count || 0))
+      .catch(() => setUnreadNotifications(0));
+  }, [user, pathname]);
 
   const navItems = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/assistant", label: "AI Assistant", icon: Bot },
+    { href: "/conversations", label: "Conversations", icon: MessageSquare },
+    { href: "/notifications", label: "Notifications", icon: Bell },
     { href: "/calls", label: "Calls", icon: PhoneCall },
     { href: "/contacts", label: "Contacts", icon: Users },
     { href: "/composer", label: "Create Message", icon: Sparkles },
     { href: "/voices", label: "Voice Studio", icon: Mic },
     { href: "/schedules", label: "Schedules", icon: Calendar },
+    { href: "/automations", label: "Automations", icon: Zap },
     { href: "/history", label: "Call History", icon: History },
+    { href: "/usage", label: "Usage Metrics", icon: BarChart3 },
+    { href: "/billing", label: "Plan & Billing", icon: CreditCard },
     ...(isAdmin ? [{ href: "/admin", label: "Admin Panel", icon: ShieldCheck }] : []),
-    { href: "/profile", label: "Profile & Settings", icon: Settings },
+    { href: "/settings", label: "AI Settings", icon: SlidersHorizontal },
+    { href: "/profile", label: "Profile & Account", icon: Settings },
   ];
 
-  const isActive = (href: string) => pathname === href;
+  const isActive = (href: string) =>
+    pathname === href || (href === "/automations" && pathname.startsWith("/automations"));
 
   return (
     <>
@@ -177,6 +202,11 @@ export default function DashboardSidebar({ onQuickAddContact }: DashboardSidebar
                         <Icon className="w-4 h-4" />
                       </div>
                       <span>{item.label}</span>
+                      {item.href === "/assistant" && unreadNotifications > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-bold leading-none">
+                          {unreadNotifications}
+                        </span>
+                      )}
                     </div>
                     {active ? (
                       <span className="w-1.5 h-1.5 rounded-full bg-brand-500" />

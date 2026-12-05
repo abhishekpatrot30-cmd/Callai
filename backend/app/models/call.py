@@ -34,6 +34,7 @@ class CallSchedule(Base):
     # Retries, rescheduling, and provider link
     attempts_count = Column(Integer, default=0, nullable=False)
     max_attempts = Column(Integer, default=3, nullable=False)
+    next_retry_at = Column(DateTime(timezone=True), nullable=True, index=True)
     telephony_session_id = Column(String(128), nullable=True, index=True)
     rescheduled_from_id = Column(Integer, ForeignKey("call_schedules.id", ondelete="SET NULL"), nullable=True)
     
@@ -46,6 +47,7 @@ class CallSchedule(Base):
     audio_asset = relationship("AudioAsset", back_populates="schedules")
     call_log = relationship("CallLog", back_populates="schedule", uselist=False)
     attempts = relationship("CallAttempt", back_populates="schedule", cascade="all, delete-orphan")
+    automation_job = relationship("AutomationJob", back_populates="call_schedule", uselist=False)
 
 class CallLog(Base):
     __tablename__ = "call_logs"
@@ -55,6 +57,8 @@ class CallLog(Base):
     schedule_id = Column(Integer, ForeignKey("call_schedules.id", ondelete="SET NULL"), nullable=True, unique=True)
     contact_id = Column(Integer, ForeignKey("contacts.id", ondelete="SET NULL"), nullable=True)
     message_id = Column(Integer, ForeignKey("messages.id", ondelete="SET NULL"), nullable=True)
+    audio_asset_id = Column(Integer, ForeignKey("audio_assets.id", ondelete="SET NULL"), nullable=True)
+    language = Column(String(10), default="en", nullable=True)
     
     # Telephony Details
     recipient_phone = Column(String(32), nullable=False)
@@ -78,3 +82,6 @@ class CallLog(Base):
     schedule = relationship("CallSchedule", back_populates="call_log")
     contact = relationship("Contact", back_populates="call_logs")
     message = relationship("Message", back_populates="call_logs")
+    audio_asset = relationship("AudioAsset")
+    automation_job = relationship("AutomationJob", back_populates="call_log", uselist=False)
+    ai_summary = relationship("CallSummary", back_populates="call_log", uselist=False, cascade="all, delete-orphan")
