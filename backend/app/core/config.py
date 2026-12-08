@@ -131,9 +131,11 @@ class Settings(BaseSettings):
             return f"sqlite+aiosqlite:///{(BACKEND_DIR / 'callmate.db').as_posix()}"
         trimmed = value.strip()
         if trimmed.startswith("postgres://"):
-            return "postgresql+asyncpg://" + trimmed[len("postgres://"):]
-        if trimmed.startswith("postgresql://"):
-            return "postgresql+asyncpg://" + trimmed[len("postgresql://"):]
+            trimmed = "postgresql+asyncpg://" + trimmed[len("postgres://"):]
+        elif trimmed.startswith("postgresql://"):
+            trimmed = "postgresql+asyncpg://" + trimmed[len("postgresql://"):]
+        if trimmed.startswith("postgresql+asyncpg://") and "sslmode=" in trimmed:
+            trimmed = trimmed.replace("?sslmode=", "?ssl=").replace("&sslmode=", "&ssl=")
         if trimmed.startswith("sqlite:///./"):
             rel_path = trimmed.replace("sqlite:///./", "", 1)
             return f"sqlite+aiosqlite:///{(BACKEND_DIR / rel_path).as_posix()}"

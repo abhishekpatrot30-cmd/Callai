@@ -55,7 +55,20 @@ const nextConfig: NextConfig = {
     ];
   },
   async rewrites() {
-    const backendUrl = (process.env.BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+    const rawBackend = (
+      process.env.BACKEND_URL ||
+      process.env.NEXT_PUBLIC_BACKEND_URL ||
+      process.env.RENDER_BACKEND_URL ||
+      (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/api\/v1\/?$/, "")
+    )
+      .trim()
+      .replace(/\/+$/, "");
+    if (!rawBackend) {
+      return [];
+    }
+    const backendUrl = rawBackend.startsWith("http://") || rawBackend.startsWith("https://")
+      ? rawBackend
+      : `https://${rawBackend}`;
     return [
       {
         source: "/api/v1/:path*",

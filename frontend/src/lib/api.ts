@@ -1,8 +1,23 @@
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ||
-  (typeof window !== "undefined"
-    ? "/api/v1"
-    : `${(process.env.BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "")}/api/v1`);
+function resolveApiBase(): string {
+  const publicUrl = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
+  if (publicUrl) {
+    if (publicUrl.startsWith("http://") || publicUrl.startsWith("https://")) {
+      return publicUrl.endsWith("/api/v1") ? publicUrl : `${publicUrl}/api/v1`;
+    }
+    return publicUrl;
+  }
+  const publicBackend = (process.env.NEXT_PUBLIC_BACKEND_URL || "").trim().replace(/\/+$/, "");
+  if (publicBackend) {
+    return publicBackend.endsWith("/api/v1") ? publicBackend : `${publicBackend}/api/v1`;
+  }
+  if (typeof window !== "undefined") {
+    return "/api/v1";
+  }
+  const serverBackend = (process.env.BACKEND_URL || "http://127.0.0.1:8000").trim().replace(/\/+$/, "");
+  return serverBackend.endsWith("/api/v1") ? serverBackend : `${serverBackend}/api/v1`;
+}
+
+const API_BASE = resolveApiBase();
 
 import type { AssistantLanguageOption, SupportedLanguageCode } from "@/lib/languages";
 import type {
@@ -197,6 +212,8 @@ async function request<T>(
         message = data.message;
       } else if (res.status === 401) {
         message = "Not authenticated";
+      } else if (res.status === 404) {
+        message = `API endpoint not found (404) at ${API_BASE}${endpoint}. Check NEXT_PUBLIC_API_URL or BACKEND_URL configuration.`;
       } else if (res.status === 500) {
         message = "Server error (500). Please try again shortly.";
       } else if (res.status === 502 || res.status === 503 || res.status === 504) {
