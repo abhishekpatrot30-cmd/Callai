@@ -18,6 +18,9 @@ interface PhoneConnectionCardProps {
   phoneVerified?: boolean;
   primaryRoute: InboundRoute | null;
   telephonyProvider: string;
+  telephonyFromNumber?: string | null;
+  openSignal?: number;
+  onQuickLinkLine?: () => Promise<void>;
   onSaveRoute: (payload: {
     routeId?: string;
     phoneNumber: string;
@@ -33,6 +36,9 @@ export default function PhoneConnectionCard({
   phoneVerified = false,
   primaryRoute,
   telephonyProvider,
+  telephonyFromNumber,
+  openSignal = 0,
+  onQuickLinkLine,
   onSaveRoute,
 }: PhoneConnectionCardProps) {
   const [setupOpen, setSetupOpen] = useState(false);
@@ -44,20 +50,31 @@ export default function PhoneConnectionCard({
   const [ringSec, setRingSec] = useState<number>(primaryRoute?.ring_timeout_seconds || 15);
   const [vmEnabled, setVmEnabled] = useState<boolean>(primaryRoute?.voicemail_enabled ?? true);
   const [isSaving, setIsSaving] = useState(false);
+  const [isQuickLinking, setIsQuickLinking] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const isRouteConnected = Boolean(primaryRoute && primaryRoute.is_active);
   const providerDisplay = (telephonyProvider || "mock").toUpperCase();
+  const suggestedDid =
+    primaryRoute?.phone_number ||
+    telephonyFromNumber ||
+    (phoneVerified && userPhone ? userPhone : "");
 
-  const openModal = () => {
-    setPhoneNum(primaryRoute?.phone_number || "");
+  const openModal = React.useCallback(() => {
+    setPhoneNum(suggestedDid);
     setHandoffNum(primaryRoute?.handoff_phone_number || userPhone || "");
     setAnswerMode((primaryRoute?.answer_mode as any) || "AI_AFTER_RING");
     setRingSec(primaryRoute?.ring_timeout_seconds || 15);
     setVmEnabled(primaryRoute?.voicemail_enabled ?? true);
     setErrMsg(null);
     setSetupOpen(true);
-  };
+  }, [suggestedDid, primaryRoute, userPhone]);
+
+  React.useEffect(() => {
+    if (openSignal > 0) {
+      openModal();
+    }
+  }, [openSignal, openModal]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,6 +129,10 @@ export default function PhoneConnectionCard({
         >
           {isRouteConnected ? (
             <>
+              <span className="relative flex h-2 w-2 mr-0.5" aria-hidden="true">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              </span>
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Connected</span>
             </>
@@ -157,14 +178,38 @@ export default function PhoneConnectionCard({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={openModal}
-        className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-extrabold bg-[#172017] dark:bg-[#B7F34A] text-white dark:text-[#090B0A] hover:opacity-90 transition-all active:scale-95"
-      >
-        <Settings2 className="w-3.5 h-3.5" />
-        <span>{primaryRoute ? "Manage Phone Setup" : "Setup Phone Connection"}</span>
-      </button>
+      <div className="flex flex-wrap gap-2">
+        {!primaryRoute && ((phoneVerified && userPhone) || telephonyFromNumber) && onQuickLinkLine && (
+          <button
+            type="button"
+            disabled={isQuickLinking}
+            onClick={async () => {
+              setErrMsg(null);
+              setIsQuickLinking(true);
+              try {
+                await onQuickLinkLine();
+              } catch (err: any) {
+                setErrMsg(err?.message || "Could not quick-link inbound line.");
+                openModal();
+              } finally {
+                setIsQuickLinking(false);
+              }
+            }}
+            className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-extrabold bg-[#B7F34A] text-[#090B0A] hover:brightness-95 transition-all active:scale-95 disabled:opacity-50"
+          >
+            {isQuickLinking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>{isQuickLinking ? "Linking..." : "One-Click Activate Line"}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={openModal}
+          className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-extrabold bg-[#172017] dark:bg-[#B7F34A] text-white dark:text-[#090B0A] hover:opacity-90 transition-all active:scale-95"
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+          <span>{primaryRoute ? "Manage Phone Setup" : "Setup Phone Connection"}</span>
+        </button>
+      </div>
 
       {/* Setup Modal */}
       {setupOpen && (

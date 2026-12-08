@@ -172,7 +172,8 @@ export default function QuickRuleCard({
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.24, delay: 0.04 * idx }}
-              whileHover={{ y: -2 }}
+              whileHover={{ y: -3 }}
+              whileTap={{ scale: 0.99 }}
               className={`rounded-2xl p-4 border transition-all flex flex-col justify-between gap-4 ${
                 isActive
                   ? "bg-white dark:bg-[#191D19] border-[#9BD62F] dark:border-[#B7F34A]/65 shadow-sm"
@@ -181,14 +182,22 @@ export default function QuickRuleCard({
             >
               <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                      isActive
-                        ? "bg-[#B7F34A] text-[#090B0A]"
-                        : "bg-[#EEF2EA] dark:bg-[#111411] text-[#566156] dark:text-[#A0A69D]"
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
+                  <div className="relative">
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#B7F34A] animate-ping opacity-75"
+                      />
+                    )}
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center transition-transform duration-200 ${
+                        isActive
+                          ? "bg-[#B7F34A] text-[#090B0A] scale-105"
+                          : "bg-[#EEF2EA] dark:bg-[#111411] text-[#566156] dark:text-[#A0A69D]"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
                   </div>
 
                   {/* Enable / Disable Toggle */}

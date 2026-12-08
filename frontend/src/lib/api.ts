@@ -4,6 +4,7 @@ const API_BASE =
     ? "/api/v1"
     : `${(process.env.BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "")}/api/v1`);
 
+import type { AssistantLanguageOption, SupportedLanguageCode } from "@/lib/languages";
 import type {
   Automation,
   AutomationCreatePayload,
@@ -264,6 +265,19 @@ export const api = {
     return request<any[]>(`/contacts${qs ? `?${qs}` : ""}`);
   },
   getContactsCount: () => request<{ total: number }>("/contacts/count"),
+  findContactsByEmail: (email: string) =>
+    request<{
+      email: string;
+      total: number;
+      contacts: any[];
+      shared_user?: {
+        full_name: string;
+        email: string;
+        phone?: string | null;
+        preferred_language: string;
+        is_same_account: boolean;
+      } | null;
+    }>(`/contacts/by-email?email=${encodeURIComponent(email.trim().toLowerCase())}`),
   createContact: (data: any) => request<any>("/contacts", { method: "POST", body: JSON.stringify(data) }),
   bulkImportContacts: (contacts: any[]) => request<any>("/contacts/bulk-import", { method: "POST", body: JSON.stringify({ contacts }) }),
   getContact: (id: number) => request<any>(`/contacts/${id}`),
@@ -450,7 +464,7 @@ export const api = {
   sendAssistantCommand: (data: {
     message: string;
     conversation_id?: string;
-    language?: "en" | "hi" | "kn";
+    language?: AssistantLanguageOption;
     timezone?: string;
   }) =>
     request<AssistantCommandResponse>("/assistant/command", {
@@ -523,15 +537,20 @@ export const api = {
     request<CallSummary>(`/calls/history/${callLogId}/summarize`, { method: "POST" }),
   searchCallHistory: (q: string) =>
     request<any[]>(`/calls/history/search?q=${encodeURIComponent(q)}`),
-  synthesizeAudio: (data: { title: string; text: string; language: "en" | "hi" | "kn"; voice_identifier: string }) =>
+  synthesizeAudio: (data: { title: string; text: string; language: SupportedLanguageCode; voice_identifier: string }) =>
     request<any>("/audio/synthesize", { method: "POST", body: JSON.stringify(data) }),
   listVoicemails: () => request<any[]>("/calls/voicemails"),
   saveVoicemail: (formData: FormData) =>
     request<any>("/calls/voicemails", { method: "POST", body: formData }),
   listInboundRoutes: () => request<InboundRoute[]>("/assistant/inbound-routes"),
+  quickLinkInboundRoute: (phoneNumber?: string) =>
+    request<InboundRoute>("/assistant/inbound-routes/quick-link", {
+      method: "POST",
+      body: JSON.stringify(phoneNumber ? { phone_number: phoneNumber } : {}),
+    }),
   createInboundRoute: (data: {
     phone_number: string;
-    language: "en" | "hi" | "kn";
+    language: SupportedLanguageCode;
     greeting_en?: string;
     greeting_hi?: string;
     greeting_kn?: string;
@@ -549,7 +568,7 @@ export const api = {
   updateInboundRoute: (
     routeId: string,
     data: {
-      language?: "en" | "hi" | "kn";
+      language?: SupportedLanguageCode;
       greeting_en?: string;
       greeting_hi?: string;
       greeting_kn?: string;

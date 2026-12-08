@@ -1,12 +1,13 @@
 from typing import Literal, Optional
 from pydantic import BaseModel, EmailStr, Field
+from backend.app.core.languages import LANGUAGE_PATTERN
 
 class UserRegister(BaseModel):
     full_name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     phone: Optional[str] = None
     password: str = Field(min_length=8, max_length=128)
-    preferred_language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    preferred_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     preferred_voice: Optional[str] = Field(default="alloy", max_length=64)
 
 class UserLogin(BaseModel):
@@ -49,7 +50,7 @@ class ResetPasswordConfirmRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 class OnboardingRequest(BaseModel):
-    preferred_language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    preferred_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     preferred_voice: str = Field(default="alloy", max_length=64)
 
 

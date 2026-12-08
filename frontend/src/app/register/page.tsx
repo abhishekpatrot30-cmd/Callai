@@ -206,9 +206,13 @@ export default function RegisterPage() {
                 onChange={(e) => setFormData({ ...formData, preferred_language: e.target.value })}
                 className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
               >
-                <option value="en">English (Indian Cadence)</option>
-                <option value="kn">ಕನ್ನಡ (Kannada Native)</option>
-                <option value="hi">हिंदी (Hindi Native)</option>
+                <option value="en">English (India)</option>
+                <option value="hi">हिंदी (Hindi)</option>
+                <option value="kn">ಕನ್ನಡ (Kannada)</option>
+                <option value="ta">தமிழ் (Tamil)</option>
+                <option value="te">తెలుగు (Telugu)</option>
+                <option value="ml">മലയാളം (Malayalam)</option>
+                <option value="mr">मराठी (Marathi)</option>
               </select>
             </div>
           </div>

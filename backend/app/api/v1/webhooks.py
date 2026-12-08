@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from backend.app.core.database import get_db
 from backend.app.core.security import verify_webhook_signature
 from backend.app.core.config import settings
+from backend.app.core.languages import TWILIO_LANG_VOICE_MAP as CORE_TWILIO_LANG_VOICE_MAP, normalize_language_code
 from backend.app.models.call import CallSchedule, CallLog, CallStatus
 from backend.app.models.audio import AudioAsset
 from backend.app.models.automation import (
@@ -34,11 +35,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-TWILIO_LANG_VOICE_MAP = {
-    "en": ("en-IN", "Polly.Aditi"),
-    "hi": ("hi-IN", "Polly.Aditi"),
-    "kn": ("kn-IN", "Google.kn-IN-Standard-A"),
-}
+TWILIO_LANG_VOICE_MAP = CORE_TWILIO_LANG_VOICE_MAP
 
 
 def _sign_audio_access(asset_id: int, schedule_id: int, expires: int) -> str:
@@ -70,14 +67,10 @@ def _resolve_webhook_request_url(request: Request) -> str:
 
 
 def _resolve_twilio_voice(language: str = "en", voice_id: str = "alloy") -> tuple[str, str]:
-    lang = (language or "en").lower()
+    lang = normalize_language_code(language)
     lang_code, default_twilio_voice = TWILIO_LANG_VOICE_MAP.get(lang, ("en-IN", "Polly.Aditi"))
     twilio_voice = default_twilio_voice
-    if lang == "kn":
-        twilio_voice = "Google.kn-IN-Standard-A"
-    elif lang == "hi":
-        twilio_voice = "Polly.Aditi"
-    elif voice_id in ("echo", "hindi_male"):
+    if voice_id in ("echo", "hindi_male"):
         twilio_voice = "Google.hi-IN-Standard-B" if lang == "hi" else "Google.en-IN-Standard-B"
     return lang_code, twilio_voice
 
@@ -577,6 +570,57 @@ def _validate_inbound_twilio_request(request: Request, params: Dict[str, Any]) -
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Twilio signature")
 
 
+_INBOUND_GREETINGS_BY_LANG = {
+    "hi": "नमस्ते{caller}, मैं {assistant}, एआई सहायक बात कर रहा हूँ। कृपया बताइए, मैं आपकी क्या मदद कर सकता हूँ?",
+    "kn": "ನಮಸ್ಕಾರ{caller}, ನಾನು {assistant}, ಎಐ ಸಹಾಯಕ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ದಯವಿಟ್ಟು ಹೇಳಿ, ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?",
+    "ta": "வணக்கம்{caller}, நான் {assistant}, ஏஐ உதவியாளர் பேசுகிறேன். சொல்லுங்கள், நான் உங்களுக்கு எப்படி உதவ முடியும்?",
+    "te": "నమస్కారం{caller}, నేను {assistant}, ఏఐ సహాయకుడిని మాట్లాడుతున్నాను. చెప్పండి, నేను మీకు ఎలా సహాయం చేయగలను?",
+    "ml": "നമസ്കാരം{caller}, ഞാൻ {assistant}, എഐ അസിസ്റ്റന്റാണ് സംസാരിക്കുന്നത്. പറയൂ, ഞാൻ എങ്ങനെ സഹായിക്കാം?",
+    "mr": "नमस्कार{caller}, मी {assistant}, एआय सहाय्यक बोलत आहे. सांगा, मी तुमची कशी मदत करू शकतो?",
+    "en": "Hello{caller}, I'm {assistant}, the AI assistant. How can I help you today?",
+}
+
+_VM_PROMPTS_BY_LANG = {
+    "hi": "कृपया बीप के बाद अपना संदेश बोलें, मैं इसे सुरक्षित सहेज लूँगा।",
+    "kn": "ದಯವಿಟ್ಟು ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ಹೇಳಿ, ನಾನು ಅದನ್ನು ತಕ್ಷಣ ಉಳಿಸುತ್ತೇನೆ.",
+    "ta": "தயவுசெய்து பீப் சத்தத்திற்குப் பிறகு உங்கள் செய்தியைக் கூறுங்கள், நான் அதைச் சேமிக்கிறேன்.",
+    "te": "దయచేసి బీప్ తర్వాత మీ సందేశాన్ని చెప్పండి, నేను దాన్ని భద్రపరుస్తాను.",
+    "ml": "ദയവായി ബീപ്പ് ശബ്ദത്തിന് ശേഷം നിങ്ങളുടെ സന്ദേശം പറയൂ, ഞാൻ അത് ഉടൻ സേവ് ചെയ്യാം.",
+    "mr": "कृपया बीप नंतर तुमचा संदेश सांगा, मी तो लगेच जतन करेन.",
+    "en": "Please leave your voice message after the beep and I will save it for them.",
+}
+
+_AI_PICKUP_BY_LANG = {
+    "hi": "नमस्ते{caller}! वे अभी आपका कॉल नहीं उठा पा रहे हैं, इसलिए मैं {assistant}, उनका एआई सहायक बात कर रहा हूँ। आप मुझसे बात कर सकते हैं या बीप के बाद अपना वॉइस संदेश छोड़ सकते हैं।",
+    "kn": "ನಮಸ್ಕಾರ{caller}! ಅವರು ಈಗ ಕರೆ ಸ್ವೀಕರಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ನಾನು {assistant}, ಅವರ ಎಐ ಸಹಾಯಕ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನೀವು ನನ್ನೊಂದಿಗೆ ಮಾತನಾಡಬಹುದು ಅಥವಾ ಬೀಪ್ ನಂತರ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಬಿಡಬಹುದು.",
+    "ta": "வணக்கம்{caller}! அவர்களால் இப்போது அழைப்பை எடுக்க முடியவில்லை, அதனால் நான் {assistant}, அவர்களின் ஏஐ உதவியாளர் பேசுகிறேன். என்னிடம் பேசலாம் அல்லது பீப்பிற்குப் பிறகு குரல் செய்தியை விடலாம்.",
+    "te": "నమస్కారం{caller}! వారు ఇప్పుడు కాల్ ఎత్తలేకపోతున్నారు, కాబట్టి నేను {assistant}, వారి ఏఐ సహాయకుడిని మాట్లాడుతున్నాను. మీరు నాతో మాట్లాడవచ్చు లేదా బీప్ తర్వాత వాయిస్ సందేశం వదలవచ్చు.",
+    "ml": "നമസ്കാരം{caller}! അവർക്ക് ഇപ്പോൾ കോൾ എടുക്കാൻ കഴിയുന്നില്ല, അതിനാൽ ഞാൻ {assistant}, അവരുടെ എഐ അസിസ്റ്റന്റ് സംസാരിക്കുന്നു. നിങ്ങൾക്ക് എന്നോട് സംസാരിക്കാം അല്ലെങ്കിൽ ബീപ്പിന് ശേഷം വോയ്‌സ് മെസ്സേജ് ഇടാം.",
+    "mr": "नमस्कार{caller}! ते आत्ता कॉल घेऊ शकत नाहीत, म्हणून मी {assistant}, त्यांचा एआय सहाय्यक बोलत आहे. तुम्ही माझ्याशी बोलू शकता किंवा बीपनंतर व्हॉईस मेसेज सोडू शकता.",
+    "en": "Hi{caller}! They couldn't pick up right now, so I'm {assistant}, their AI assistant. Feel free to talk with me naturally, or stay on the line to leave a voice message.",
+}
+
+_VOICEMAIL_SAVED_THANKS = {
+    "hi": "धन्यवाद, आपका वॉइसमेल सुरक्षित कर लिया गया है। नमस्ते।",
+    "kn": "ಧನ್ಯವಾದಗಳು, ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಉಳಿಸಲಾಗಿದೆ. ಶುಭ ದಿನ.",
+    "ta": "நன்றி, உங்கள் குரல் செய்தி சேமிக்கப்பட்டது. வணக்கம்.",
+    "te": "ధన్యవాదాలు, మీ వాయిస్ సందేశం భద్రపరచబడింది. నమస్కారం.",
+    "ml": "നന്ദി, നിങ്ങളുടെ വോയ്‌സ് സന്ദേശം സേവ് ചെയ്തിരിക്കുന്നു. നമസ്കാരം.",
+    "mr": "धन्यवाद, तुमचा व्हॉइस मेसेज जतन केला आहे. नमस्कार.",
+    "en": "Thank you, your voice message has been saved for them. Goodbye.",
+}
+
+_GOODBYE_CLOSING_BY_LANG = {
+    "hi": "धन्यवाद, नमस्ते।",
+    "kn": "ಧನ್ಯವಾದಗಳು, ಶುಭ ದಿನ.",
+    "ta": "தொடர்பு கொண்டதற்கு நன்றி. வணக்கம்.",
+    "te": "కాల్ చేసినందుకు ధన్యవాదాలు. నమస్కారం.",
+    "ml": "വിളിച്ചതിന് നന്ദി. നമസ്കാരം.",
+    "mr": "कॉल केल्याबद्दल धन्यवाद. नमस्कार.",
+    "en": "Thank you for calling. Goodbye.",
+}
+
+
 @router.post("/telephony/inbound")
 @router.get("/telephony/inbound", include_in_schema=False)
 async def telephony_inbound_call(
@@ -585,10 +629,12 @@ async def telephony_inbound_call(
 ):
     """
     Receives inbound Twilio voice calls on configured InboundRoute numbers.
-    Requires X-Twilio-Signature in production, records CallLog + Notification for the owning user,
+    Matches saved contacts by phone/digits, honors per-contact AI Receive & Speak mode,
+    greets personally in the caller/route language across all 7 languages,
     and responds with multilingual <Say> + <Gather> TwiML.
     """
-    from backend.app.models.assistant import Conversation, ConversationMessage
+    import re as _re
+    from backend.app.models.assistant import Conversation, ConversationMessage, UserPreference
     from backend.app.models.contact import Contact
     from backend.app.models.intelligence import InboundRoute
     from backend.app.schemas.contact import normalize_phone_number
@@ -643,23 +689,65 @@ async def telephony_inbound_call(
         )
     )
     matched_contact = c_res.scalars().first()
+    if not matched_contact:
+        from_digits = _re.sub(r"\D", "", normalized_from)
+        if len(from_digits) >= 7:
+            c_res2 = await db.execute(
+                select(Contact).where(
+                    Contact.user_id == route.user_id,
+                    Contact.phone.ilike(f"%{from_digits[-10:]}"),
+                )
+            )
+            matched_contact = c_res2.scalars().first()
 
-    lang = (route.language or "en").lower()
-    if lang == "hi":
-        base_greeting = route.greeting_hi
-    elif lang == "kn":
-        base_greeting = route.greeting_kn
+    pref = (
+        await db.execute(select(UserPreference).where(UserPreference.user_id == route.user_id))
+    ).scalars().first()
+    assistant_name = pref.assistant_name if pref else "CallMate"
+    voice_id = pref.preferred_voice if pref else "alloy"
+
+    route_lang = normalize_language_code(route.language or (pref.preferred_language if pref else "en"))
+    contact_lang = (
+        normalize_language_code(matched_contact.preferred_language)
+        if matched_contact and matched_contact.preferred_language
+        else None
+    )
+    lang = contact_lang or route_lang
+
+    if matched_contact:
+        caller_suffix = f" {matched_contact.name}"
+        base_greeting = _INBOUND_GREETINGS_BY_LANG.get(lang, _INBOUND_GREETINGS_BY_LANG["en"]).format(
+            caller=caller_suffix,
+            assistant=assistant_name,
+        )
     else:
-        base_greeting = route.greeting_en
+        if lang == "hi":
+            base_greeting = route.greeting_hi
+        elif lang == "kn":
+            base_greeting = route.greeting_kn
+        elif lang == "en":
+            base_greeting = route.greeting_en
+        else:
+            base_greeting = _INBOUND_GREETINGS_BY_LANG.get(lang, route.greeting_en).format(
+                caller="",
+                assistant=assistant_name,
+            )
 
     disclosure = VoiceOrchestratorService.build_ai_and_recording_disclosure(
         language=lang,
+        assistant_name=assistant_name,
         include_ai_identity=bool(getattr(route, "ai_disclosure_enabled", True)),
         include_recording_notice=bool(getattr(route, "enable_recording", False)),
     )
-    greeting = f"{disclosure} {base_greeting}".strip() if (disclosure and "ai" not in base_greeting.lower()) else base_greeting
+    greeting = f"{disclosure} {base_greeting}".strip() if (disclosure and "ai" not in base_greeting.lower() and assistant_name.lower() not in base_greeting.lower()) else base_greeting
 
     caller_label = matched_contact.name if matched_contact else normalized_from
+    contact_purpose = "Inbound call assistance"
+    if matched_contact:
+        rel = matched_contact.relationship_type or "personal"
+        contact_purpose = f"Inbound call from saved {rel} contact {matched_contact.name}"
+        if matched_contact.notes:
+            contact_purpose = f"{contact_purpose}. Context: {matched_contact.notes[:140]}"
     now = datetime.now(timezone.utc)
 
     voice_conv = Conversation(
@@ -692,7 +780,7 @@ async def telephony_inbound_call(
         telephony_call_sid=call_sid,
         status=CallStatus.IN_PROGRESS,
         call_outcome="IN_PROGRESS",
-        call_purpose="Inbound call assistance",
+        call_purpose=contact_purpose[:255],
         recording_disclosed=bool(getattr(route, "enable_recording", False)),
         duration_seconds=0.0,
         transcript=f"AI: {greeting}",
@@ -715,10 +803,17 @@ async def telephony_inbound_call(
     await db.commit()
     await db.refresh(inbound_log)
 
-    lang_code, voice = _resolve_twilio_voice(lang)
+    lang_code, voice = _resolve_twilio_voice(lang, voice_id)
     base_url = TelephonyService.get_public_base_url()
     api_prefix = settings.API_V1_STR.rstrip("/")
-    answer_mode = (getattr(route, "answer_mode", None) or "AI_AFTER_RING").upper()
+    contact_mode = (getattr(matched_contact, "inbound_handling", None) or "default").lower() if matched_contact else "default"
+    answer_mode = (getattr(route, "answer_mode", None) or "ALWAYS_AI").upper()
+    if contact_mode == "ai_speak":
+        answer_mode = "ALWAYS_AI"
+    elif contact_mode == "voicemail":
+        answer_mode = "VOICEMAIL_ONLY"
+    elif contact_mode == "forward_owner":
+        answer_mode = "AI_AFTER_RING"
     ring_timeout = max(5, min(60, int(getattr(route, "ring_timeout_seconds", 15) or 15)))
     voicemail_enabled = bool(getattr(route, "voicemail_enabled", True))
     voicemail_action = (
@@ -727,13 +822,9 @@ async def telephony_inbound_call(
     )
 
     if answer_mode == "VOICEMAIL_ONLY" and voicemail_enabled:
-        vm_prompt = (
-            "कृपया बीप के बाद अपना संदेश बोलें, मैं इसे सुरक्षित सहेज लूँगा।"
-            if lang == "hi"
-            else "ದಯವಿಟ್ಟು ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ಹೇಳಿ, ನಾನು ಅದನ್ನು ತಕ್ಷಣ ಉಳಿಸುತ್ತೇನೆ."
-            if lang == "kn"
-            else f"{greeting} Please leave your voice message after the tone."
-        )
+        vm_prompt = _VM_PROMPTS_BY_LANG.get(lang, _VM_PROMPTS_BY_LANG["en"])
+        if lang == "en":
+            vm_prompt = f"{greeting} {vm_prompt}"
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             "<Response>"
@@ -762,13 +853,7 @@ async def telephony_inbound_call(
         f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}&turn=1"
     )
     if voicemail_enabled:
-        vm_fallback_prompt = (
-            "यदि आप वॉइसमेल छोड़ना चाहते हैं, तो कृपया बीप के बाद अपना संदेश बोलें।"
-            if lang == "hi"
-            else "ನೀವು ಧ್ವನಿ ಸಂದೇಶ ಬಿಡಲು ಬಯಸಿದರೆ, ಬೀಪ್ ನಂತರ ಮಾತನಾಡಿ."
-            if lang == "kn"
-            else "Please leave a voice message after the beep and I will save it for them."
-        )
+        vm_fallback_prompt = _VM_PROMPTS_BY_LANG.get(lang, _VM_PROMPTS_BY_LANG["en"])
         no_speech_block = (
             f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_fallback_prompt)}</Say>'
             f'<Record action="{xml_escape(voicemail_action)}" method="POST" maxLength="120" playBeep="true" />'
@@ -839,26 +924,13 @@ async def telephony_inbound_dial_result(
         await db.execute(select(UserPreference).where(UserPreference.user_id == call_log.user_id))
     ).scalars().first()
     assistant_name = pref.assistant_name if pref else "CallMate"
-    lang = (call_log.language or (pref.preferred_language if pref else "en") or "en").lower()
-
-    if lang == "hi":
-        ai_pickup_greeting = (
-            f"नमस्ते! वे अभी आपका कॉल नहीं उठा पा रहे हैं, इसलिए मैं {assistant_name}, उनका एआई सहायक बात कर रहा हूँ। "
-            "आप मुझसे बात कर सकते हैं या बीप के बाद अपना वॉइस संदेश छोड़ सकते हैं।"
-        )
-        vm_prompt = "यदि आप चाहें, तो कृपया बीप के बाद अपना वॉइस संदेश छोड़ें।"
-    elif lang == "kn":
-        ai_pickup_greeting = (
-            f"ನಮಸ್ಕಾರ! ಅವರು ಈಗ ಕರೆ ಸ್ವೀಕರಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ನಾನು {assistant_name}, ಅವರ ಎಐ ಸಹಾಯಕ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. "
-            "ನೀವು ನನ್ನೊಂದಿಗೆ ಮಾತನಾಡಬಹುದು ಅಥವಾ ಬೀಪ್ ನಂತರ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಬಿಡಬಹುದು."
-        )
-        vm_prompt = "ದಯವಿಟ್ಟು ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ತಿಳಿಸಿ."
-    else:
-        ai_pickup_greeting = (
-            f"Hi! They couldn't pick up right now, so I'm {assistant_name}, their AI assistant. "
-            "Feel free to talk with me naturally, or stay on the line to leave a voice message."
-        )
-        vm_prompt = "Please go ahead and leave your voice message after the tone, and I will save it right away."
+    lang = normalize_language_code(call_log.language or (pref.preferred_language if pref else "en"))
+    caller_suffix = f" {call_log.contact.name}" if call_log.contact else ""
+    ai_pickup_greeting = _AI_PICKUP_BY_LANG.get(lang, _AI_PICKUP_BY_LANG["en"]).format(
+        caller=caller_suffix,
+        assistant=assistant_name,
+    )
+    vm_prompt = _VM_PROMPTS_BY_LANG.get(lang, _VM_PROMPTS_BY_LANG["en"])
 
     call_log.call_outcome = "AI_AUTO_ANSWERED"
     call_log.summary = f"Unanswered incoming call from {caller_label} automatically answered by {assistant_name} AI."
@@ -1007,13 +1079,7 @@ async def telephony_inbound_voicemail(
         logger.debug("Voicemail CallSummary note: %s", exc)
 
     lang_code, voice = _resolve_twilio_voice(lang)
-    thanks = (
-        "धन्यवाद, आपका वॉइसमेल सुरक्षित कर लिया गया है। नमस्ते।"
-        if lang == "hi"
-        else "ಧನ್ಯವಾದಗಳು, ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಉಳಿಸಲಾಗಿದೆ. ಶುಭ ದಿನ."
-        if lang == "kn"
-        else "Thank you, your voice message has been saved for them. Goodbye."
-    )
+    thanks = _VOICEMAIL_SAVED_THANKS.get(lang, _VOICEMAIL_SAVED_THANKS["en"])
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(thanks)}</Say><Hangup/></Response>'
@@ -1102,13 +1168,7 @@ async def telephony_inbound_gather(
         conv_q = f"&conversation_id={conv_uuid}" if conv_uuid else ""
         voicemail_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/voicemail?call_log_id={call_log.id}{conv_q}"
         lang_code, voice = _resolve_twilio_voice(effective_lang, pref.preferred_voice if pref else "alloy")
-        vm_say = (
-            "जी बिल्कुल, बीप के बाद अपना वॉइस संदेश रिकॉर्ड करें।"
-            if effective_lang == "hi"
-            else "ಖಂಡಿತ, ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಿ."
-            if effective_lang == "kn"
-            else "Of course! Please speak your voice message after the beep, and I will save it right away."
-        )
+        vm_say = _VM_PROMPTS_BY_LANG.get(effective_lang, _VM_PROMPTS_BY_LANG["en"])
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
             f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_say)}</Say>'
@@ -1142,6 +1202,7 @@ async def telephony_inbound_gather(
             history_turns=history_turns,
             approved_memories=mem_notes,
             call_purpose=call_log.call_purpose,
+            ai_instructions=(call_log.contact.notes if call_log.contact and call_log.contact.notes else None),
             turn_number=turn,
             max_turns=4,
         )
@@ -1250,9 +1311,7 @@ async def telephony_inbound_gather(
     api_prefix = settings.API_V1_STR.rstrip("/")
     conv_q = f"&conversation_id={conv_uuid}" if conv_uuid else ""
     next_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather?call_log_id={call_log.id}{conv_q}&turn={turn + 1}"
-    closing = (
-        "धन्यवाद, नमस्ते।" if effective_lang == "hi" else "ಧನ್ಯವಾದಗಳು, ಶುಭ ದಿನ." if effective_lang == "kn" else "Thank you for calling. Goodbye."
-    )
+    closing = _GOODBYE_CLOSING_BY_LANG.get(effective_lang, _GOODBYE_CLOSING_BY_LANG["en"])
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"

@@ -60,6 +60,9 @@ async def update_my_profile(
         
     await db.commit()
     await db.refresh(current_user)
+    if profile_in.phone is not None:
+        from backend.app.api.v1.auth import _ensure_user_phone_route
+        await _ensure_user_phone_route(db, current_user)
     
     await AuditService.log_action(
         db=db,

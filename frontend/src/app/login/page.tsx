@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { motion } from "framer-motion";
 import {
   PhoneCall,
   Lock,
@@ -93,10 +94,10 @@ export default function LoginPage() {
       });
       setOtpSent(true);
       setMaskedTarget(res.masked_target || otpIdentifier.trim());
-      setSuccessMessage(res.message || "Verification OTP sent. Enter the 6-digit code to sign in.");
+      setSuccessMessage(null);
     } catch (err: any) {
       setOtpSent(false);
-      setErrorMessage(err.message || "Could not send verification OTP.");
+      setErrorMessage(err.message || "Could not send sign-in code. Please try again.");
     } finally {
       setIsLoading(false);
     }
@@ -125,7 +126,12 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-[80vh] flex items-center justify-center py-10 px-4">
-      <div className="glass-card max-w-md w-full p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-glow relative">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25 }}
+        className="glass-card max-w-md w-full p-6 sm:p-8 border border-slate-200 dark:border-slate-800 shadow-glow relative"
+      >
         <div className="text-center mb-6">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-600 via-indigo-600 to-blue-500 text-white flex items-center justify-center mx-auto mb-3 shadow-glow">
             <PhoneCall className="w-6 h-6" />
@@ -135,9 +141,9 @@ export default function LoginPage() {
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {otpChannel === "google"
-              ? "Sign in by verifying a real OTP sent to your Google email"
+              ? "Sign in quickly with your Google email"
               : otpChannel === "phone"
-              ? "Sign in by verifying a real SMS OTP sent to your phone number"
+              ? "Sign in quickly with your registered phone number"
               : "Login to your account with email or mobile number"}
           </p>
         </div>
@@ -306,7 +312,7 @@ export default function LoginPage() {
                       htmlFor="otp-code"
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      Enter 6-Digit OTP ({maskedTarget})
+                      Enter 6-Digit Code ({maskedTarget})
                     </label>
                     <button
                       type="button"
@@ -330,7 +336,7 @@ export default function LoginPage() {
                       required
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
-                      placeholder="6-digit OTP code"
+                      placeholder="Enter 6-digit code"
                       className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm tracking-widest font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
                     />
                   </div>
@@ -343,10 +349,10 @@ export default function LoginPage() {
                 className="w-full py-3 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-glow transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 {isLoading ? (
-                  <span>{otpSent ? "Verifying OTP..." : "Sending OTP..."}</span>
+                  <span>{otpSent ? "Signing In..." : "Sending Code..."}</span>
                 ) : (
                   <>
-                    <span>{otpSent ? "Verify OTP & Login" : "Send Verification OTP"}</span>
+                    <span>{otpSent ? "Sign In" : "Send Code"}</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
@@ -355,10 +361,10 @@ export default function LoginPage() {
           </div>
         )}
 
-        {/* Login Card Footer: Real OTP Verification Sign-In Options */}
+        {/* Login Card Footer: Quick Sign-In Options */}
         <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
           <p className="text-center text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Or Verify & Sign In With OTP
+            Or Sign In Quickly With
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
@@ -397,7 +403,7 @@ export default function LoginPage() {
             Register here
           </Link>
         </p>
-      </div>
+      </motion.div>
     </div>
   );
 }

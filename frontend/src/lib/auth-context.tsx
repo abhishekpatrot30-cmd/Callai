@@ -73,7 +73,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           setToken(savedToken);
           setUser(JSON.parse(savedUser));
-          // Verify token with backend before releasing protected pages
+          // Release protected routes immediately from cached profile while validating token in background
+          if (active) setIsLoading(false);
           const userData = await api.getProfile();
           if (active) {
             setUser(userData);

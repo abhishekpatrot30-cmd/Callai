@@ -1,6 +1,7 @@
 import io
 import csv
 import json
+import re
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
@@ -32,6 +33,7 @@ from backend.app.schemas.call import (
     ConsentRecordResponse,
 )
 from backend.app.services.telephony_service import TelephonyService
+from backend.app.core.languages import SUPPORTED_LANGUAGES_SET, normalize_language_code
 from backend.app.services.audit_service import AuditService
 from backend.app.services.ai_service import AIService
 from backend.app.services.consent_service import (
@@ -45,6 +47,10 @@ DEFAULT_GREETINGS = {
     "en": "Hello, this is CallMate AI calling with a scheduled message.",
     "hi": "नमस्ते, यह कॉलमेट एआई का एक निर्धारित संदेश है।",
     "kn": "ನಮಸ್ಕಾರ, ಇದು ಕಾಲ್‌ಮೇಟ್ ಎಐ ಮೂಲಕ ನಿಗದಿತ ಸಂದೇಶವಾಗಿದೆ.",
+    "ta": "வணக்கம், இது கால்மேட் ஏஐ வழியாக திட்டமிடப்பட்ட அழைப்பு.",
+    "te": "నమస్కారం, ఇది కాల్‌మేట్ ఏఐ ద్వారా షెడ్యూల్ చేసిన కాల్.",
+    "ml": "നമസ്കാരം, ഇത് കോൾമേറ്റ് എഐ വഴി ഷെഡ്യൂൾ ചെയ്ത കോളാണ്.",
+    "mr": "नमस्कार, हा कॉलमेट एआय कडून नियोजित कॉल आहे.",
 }
 
 
@@ -246,6 +252,15 @@ async def dial_call_now(
     contact = c_res.scalars().first()
     if not contact:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contact not found")
+
+    if current_user.phone:
+        own_digits = re.sub(r"\D", "", current_user.phone)[-10:]
+        target_digits = re.sub(r"\D", "", contact.phone or "")[-10:]
+        if own_digits and target_digits and own_digits == target_digits:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot dial your own linked phone number. Select another contact to call or manage inbound calls.",
+            )
 
     await _ensure_outbound_consent_not_revoked(db, current_user.id, contact.id, contact.phone)
 
@@ -883,7 +898,7 @@ async def save_inbound_voicemail(
         matched_contact = c_res.scalars().first()
 
     caller_label = caller_name.strip() or (matched_contact.name if matched_contact else norm_phone)
-    lang = language.strip().lower() if language.strip().lower() in ("en", "hi", "kn") else (current_user.preferred_language or "en")
+    lang = normalize_language_code(language or current_user.preferred_language)
 
     audio_bytes: Optional[bytes] = None
     audio_asset_id: Optional[int] = None

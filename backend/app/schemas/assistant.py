@@ -3,10 +3,11 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.app.core.languages import LANGUAGE_PATTERN, LANGUAGE_WITH_AUTO_PATTERN, SUPPORTED_LANGUAGES_SET
 from backend.app.schemas.automation import validate_iana_timezone
 
 
-SUPPORTED_LANGUAGES = {"en", "hi", "kn"}
+SUPPORTED_LANGUAGES = SUPPORTED_LANGUAGES_SET
 SUPPORTED_STYLES = {"polite", "formal", "friendly", "concise"}
 
 
@@ -31,7 +32,7 @@ class UserPreferenceResponse(BaseModel):
 
 class UserPreferenceUpdate(BaseModel):
     assistant_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
-    preferred_language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    preferred_language: Optional[str] = Field(default=None, pattern=LANGUAGE_PATTERN)
     preferred_voice: Optional[str] = Field(default=None, min_length=1, max_length=64)
     communication_style: Optional[str] = Field(default=None, pattern="^(polite|formal|friendly|concise)$")
     timezone: Optional[str] = Field(default=None, min_length=1, max_length=64)
@@ -52,7 +53,7 @@ class UserPreferenceUpdate(BaseModel):
 class AssistantCommandRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     conversation_id: Optional[uuid.UUID] = None
-    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    language: Optional[str] = Field(default=None, pattern=LANGUAGE_WITH_AUTO_PATTERN)
     timezone: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("timezone")

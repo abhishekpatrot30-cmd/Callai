@@ -87,7 +87,7 @@ async function main() {
   }
 
   const nextBin = path.join(frontendDir, "node_modules", "next", "dist", "bin", "next");
-  const nextArgs = [nextBin, "dev", "-p", String(targetPort)];
+  const nextArgs = [nextBin, "dev", "--turbopack", "-p", String(targetPort)];
   const childEnv = { ...process.env };
 
   if (useHttps) {

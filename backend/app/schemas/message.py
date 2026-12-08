@@ -1,11 +1,12 @@
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, Field, ConfigDict
+from backend.app.core.languages import LANGUAGE_PATTERN
 
 class MessageCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     content: str = Field(min_length=1, max_length=2000)
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     tone: str = Field(default="polite", max_length=50)
     is_ai_generated: bool = False
     is_approved_by_user: bool = True
@@ -14,7 +15,7 @@ class MessageCreate(BaseModel):
 class MessageUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     content: Optional[str] = Field(None, min_length=1, max_length=2000)
-    language: Optional[str] = Field(None, pattern="^(en|hi|kn)$")
+    language: Optional[str] = Field(None, pattern=LANGUAGE_PATTERN)
     tone: Optional[str] = None
     is_approved_by_user: Optional[bool] = None
 
@@ -35,7 +36,7 @@ class MessageResponse(BaseModel):
 
 class AISuggestionRequest(BaseModel):
     intent_description: str = Field(min_length=3, max_length=1000)
-    target_language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    target_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     tone: str = Field(default="polite", pattern="^(polite|formal|friendly|urgent)$")
     recipient_name: Optional[str] = None
 

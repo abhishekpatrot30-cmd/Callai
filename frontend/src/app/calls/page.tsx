@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
+import { SUPPORTED_LANGUAGES, normalizeLanguageCode, type SupportedLanguageCode } from "@/lib/languages";
 import { zonedDateTimeToUtcIso, formatDateInputInTz } from "@/lib/timezone";
 import DashboardSidebar from "@/components/DashboardSidebar";
 import ContactFormModal from "@/components/ContactFormModal";
@@ -47,7 +48,7 @@ export default function LiveCallsPage() {
   const [messages, setMessages] = useState<Array<{ id: number; title: string; content: string; language: string }>>([]);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<number | "">("");
-  const [selectedLanguage, setSelectedLanguage] = useState<"en" | "hi" | "kn">("en");
+  const [selectedLanguage, setSelectedLanguage] = useState<SupportedLanguageCode>("en");
   const [callPurpose, setCallPurpose] = useState("");
   const [aiInstructions, setAiInstructions] = useState("");
   const [isDialingOutbound, setIsDialingOutbound] = useState(false);
@@ -61,6 +62,15 @@ export default function LiveCallsPage() {
   const [isOnHold, setIsOnHold] = useState(false);
   const [showKeypad, setShowKeypad] = useState(false);
   const [enteredDigits, setEnteredDigits] = useState("");
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+        audioCtxRef.current.close().catch(() => undefined);
+      }
+    };
+  }, []);
   const [callSeconds, setCallSeconds] = useState(0);
   const [callCompletedData, setCallCompletedData] = useState<any | null>(null);
   const [isSavingCall, setIsSavingCall] = useState(false);
@@ -97,6 +107,16 @@ export default function LiveCallsPage() {
     Array.from({ length: 36 }, (_, i) => 20 + ((i * 17) % 55))
   );
 
+  const isSelfPhone = useCallback(
+    (candidatePhone?: string | null) => {
+      if (!user?.phone || !candidatePhone) return false;
+      const own = user.phone.replace(/\D/g, "").slice(-10);
+      const cand = candidatePhone.replace(/\D/g, "").slice(-10);
+      return Boolean(own && cand && own === cand);
+    },
+    [user?.phone]
+  );
+
   const loadContacts = useCallback(async () => {
     setIsLoadingContacts(true);
     try {
@@ -104,15 +124,16 @@ export default function LiveCallsPage() {
         api.listContacts("", 0, 50),
         api.listMessages().catch(() => []),
       ]);
-      setContacts(data || []);
+      const list: Contact[] = data || [];
+      setContacts(list);
       setMessages(msgList || []);
-      if (data && data.length > 0) {
+      if (list.length > 0) {
+        const externalContacts = list.filter((c) => !isSelfPhone(c.phone));
+        const defaultPick = externalContacts[0] || list[0];
         setSelectedContact((prev) => {
-          const next = prev && data.some((c: Contact) => c.id === prev.id) ? prev : data[0];
-          const pref = (next.preferred_language || user?.preferred_language || "en").toLowerCase();
-          if (pref === "hi" || pref === "kn" || pref === "en") {
-            setSelectedLanguage(pref);
-          }
+          const next = prev && list.some((c: Contact) => c.id === prev.id) ? prev : defaultPick;
+          const pref = normalizeLanguageCode(next.preferred_language || user?.preferred_language);
+          setSelectedLanguage(pref);
           return next;
         });
       } else {
@@ -169,7 +190,13 @@ export default function LiveCallsPage() {
     if (typeof window === "undefined" || !("AudioContext" in window || "webkitAudioContext" in window)) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      const ctx = new AudioCtx();
+      if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => undefined);
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
@@ -180,7 +207,9 @@ export default function LiveCallsPage() {
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.16);
-    } catch {}
+    } catch {
+      // Ignore browser WebAudio autoplay/policy restrictions
+    }
   };
 
   const handleKeypadPress = (key: string) => {
@@ -192,6 +221,13 @@ export default function LiveCallsPage() {
     const target = contact || selectedContact;
     if (!target) {
       setStatusMessage({ type: "error", text: "Please add or select a contact before starting a call." });
+      return;
+    }
+    if (isSelfPhone(target.phone)) {
+      setStatusMessage({
+        type: "error",
+        text: "Call Manager cannot call your own phone number. Select another contact to place a call.",
+      });
       return;
     }
     setSelectedContact(target);
@@ -257,6 +293,13 @@ export default function LiveCallsPage() {
   const handleDialOutboundNow = async () => {
     if (!selectedContact) {
       setStatusMessage({ type: "error", text: "Please select a contact before placing an outbound call." });
+      return;
+    }
+    if (isSelfPhone(selectedContact.phone)) {
+      setStatusMessage({
+        type: "error",
+        text: "Cannot dial your own linked phone number. Please pick another contact from the list.",
+      });
       return;
     }
     if (!explicitConsentConfirmed) {
@@ -383,9 +426,9 @@ export default function LiveCallsPage() {
               <PhoneCall className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-sm font-bold text-slate-900 dark:text-white">Call Console</h1>
+              <h1 className="text-sm font-bold text-slate-900 dark:text-white">Call Manager</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Select a contact to run a call session or schedule a follow-up call
+                Manage calls, incoming handling, and follow-up schedules for your contacts
               </p>
             </div>
           </div>
@@ -409,7 +452,7 @@ export default function LiveCallsPage() {
               >
                 {contacts.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} • {c.phone}
+                    {c.name} • {c.phone}{isSelfPhone(c.phone) ? " (Your Phone)" : ""}
                   </option>
                 ))}
               </select>
@@ -418,12 +461,14 @@ export default function LiveCallsPage() {
             <select
               aria-label="Select call language"
               value={selectedLanguage}
-              onChange={(e) => setSelectedLanguage(e.target.value as "en" | "hi" | "kn")}
+              onChange={(e) => setSelectedLanguage(e.target.value as SupportedLanguageCode)}
               className="text-xs font-semibold px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none"
             >
-              <option value="en">EN</option>
-              <option value="hi">HI</option>
-              <option value="kn">KN</option>
+              {SUPPORTED_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.code.toUpperCase()} — {l.name}
+                </option>
+              ))}
             </select>
 
             {messages.length > 0 && (
@@ -464,7 +509,7 @@ export default function LiveCallsPage() {
                 </label>
                 <button
                   type="button"
-                  disabled={isDialingOutbound || !explicitConsentConfirmed}
+                  disabled={isDialingOutbound || !explicitConsentConfirmed || isSelfPhone(selectedContact.phone)}
                   onClick={handleDialOutboundNow}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs disabled:opacity-50"
                 >
@@ -473,8 +518,9 @@ export default function LiveCallsPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={isSelfPhone(selectedContact.phone)}
                   onClick={() => handleStartNewCall()}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs disabled:opacity-50"
                 >
                   <PhoneCall className="w-3.5 h-3.5" />
                   <span>Start Call</span>
@@ -711,9 +757,9 @@ export default function LiveCallsPage() {
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={isSavingCall}
+                    disabled={isSavingCall || (!callActive && isSelfPhone(selectedContact.phone))}
                     onClick={callActive ? handleEndCall : () => handleStartNewCall()}
-                    className={`w-12 h-12 rounded-full flex items-center justify-center text-white shadow-md ${
+                    className={`w-12 h-12 rounded-full flex items-center justify-center text-white shadow-md disabled:opacity-45 ${
                       callActive ? "bg-rose-600 hover:bg-rose-700" : "bg-emerald-600 hover:bg-emerald-700"
                     }`}
                   >

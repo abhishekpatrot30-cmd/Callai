@@ -2,6 +2,7 @@ import re
 from datetime import datetime
 from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field, field_validator, model_validator, ConfigDict
+from backend.app.core.languages import LANGUAGE_PATTERN
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
 
@@ -68,7 +69,8 @@ class ContactCreate(BaseModel):
     private_contact: bool = False
     relationship_type: Optional[str] = "personal"
     relationship: Optional[str] = None
-    preferred_language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    preferred_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
+    inbound_handling: str = Field(default="default", pattern="^(default|ai_speak|forward_owner|voicemail)$")
 
     @model_validator(mode="before")
     @classmethod
@@ -148,7 +150,8 @@ class ContactUpdate(BaseModel):
     private_contact: Optional[bool] = None
     relationship_type: Optional[str] = None
     relationship: Optional[str] = None
-    preferred_language: Optional[str] = Field(None, pattern="^(en|hi|kn)$")
+    preferred_language: Optional[str] = Field(None, pattern=LANGUAGE_PATTERN)
+    inbound_handling: Optional[str] = Field(None, pattern="^(default|ai_speak|forward_owner|voicemail)$")
 
     @model_validator(mode="before")
     @classmethod
@@ -225,6 +228,7 @@ class ContactResponse(BaseModel):
     relationship_type: str = "personal"
     relationship: str = "personal"
     preferred_language: str = "en"
+    inbound_handling: str = "default"
     created_at: datetime
     updated_at: datetime
     shared_profile: Optional[SharedProfileInfo] = None

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { motion } from "framer-motion";
 import {
   Bot,
   Send,
@@ -27,9 +28,19 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import {
+  ASSISTANT_LANGUAGE_OPTIONS,
+  detectClientLanguage,
+  getSpeechLocale,
+  normalizeLanguageCode,
+  type AssistantLanguageOption,
+} from "@/lib/languages";
+import {
   acquireMicrophoneStream,
   useMicrophonePermission,
 } from "@/lib/use-microphone-permission";
+import AIOrb from "@/components/dashboard/AIOrb";
+import VoiceWaveform from "@/components/dashboard/VoiceWaveform";
+import AIStatusIndicator, { type AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
 import type {
   AssistantActionPreview,
   AssistantMemory,
@@ -44,16 +55,8 @@ interface AssistantChatProps {
   preference: UserPreference | null;
 }
 
-const SPEECH_LOCALE_MAP: Record<"en" | "hi" | "kn", string> = {
-  en: "en-IN",
-  hi: "hi-IN",
-  kn: "kn-IN",
-};
-
 export default function AssistantChat({ preference }: AssistantChatProps) {
-  const [language, setLanguage] = useState<"en" | "hi" | "kn">(
-    (preference?.preferred_language as "en" | "hi" | "kn") || "en"
-  );
+  const [language, setLanguage] = useState<AssistantLanguageOption>("auto");
   const [sidebarTab, setSidebarTab] = useState<"sessions" | "memory" | "alerts">("sessions");
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -92,7 +95,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
   const callMutedRef = useRef(false);
   const speakerMutedRef = useRef(false);
   const activeConvIdRef = useRef<string | null>(null);
-  const languageRef = useRef<"en" | "hi" | "kn">(language);
+  const languageRef = useRef<AssistantLanguageOption>(language);
   const autoCallTriggeredRef = useRef(false);
   const {
     micPermission,
@@ -130,10 +133,11 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
   };
 
   useEffect(() => {
-    if (preference?.preferred_language) {
-      setLanguage(preference.preferred_language);
+    if (preference?.preferred_language && language === "auto") {
+      // Keep auto-detect active so user can converse in any of the 7 languages; preference acts as fallback.
+      return;
     }
-  }, [preference]);
+  }, [preference, language]);
 
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
@@ -179,7 +183,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
   }, []);
 
   const speakText = useCallback(
-    (text: string, langCode: "en" | "hi" | "kn"): Promise<void> => {
+    (text: string, langCode: string): Promise<void> => {
       return new Promise((resolve) => {
         if (
           speakerMutedRef.current ||
@@ -193,7 +197,11 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
 
         stopSpeechOutput();
         const utterance = new SpeechSynthesisUtterance(text);
-        const locale = SPEECH_LOCALE_MAP[langCode] || "en-IN";
+        const resolvedCode =
+          langCode === "auto"
+            ? detectClientLanguage(text, normalizeLanguageCode(preference?.preferred_language))
+            : normalizeLanguageCode(langCode, normalizeLanguageCode(preference?.preferred_language));
+        const locale = getSpeechLocale(resolvedCode);
         utterance.lang = locale;
         utterance.rate = 1.0;
 
@@ -201,7 +209,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
           const voices = window.speechSynthesis.getVoices();
           const matched =
             voices.find((v) => v.lang.toLowerCase() === locale.toLowerCase()) ||
-            voices.find((v) => v.lang.toLowerCase().startsWith(langCode));
+            voices.find((v) => v.lang.toLowerCase().startsWith(resolvedCode));
           if (matched) utterance.voice = matched;
         } catch {
           // Use browser default voice
@@ -430,7 +438,10 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
     setErrorBanner(null);
     setSuccessBanner(null);
     const rec = new SpeechRecognition();
-    rec.lang = SPEECH_LOCALE_MAP[language];
+    rec.lang =
+      language === "auto"
+        ? getSpeechLocale(preference?.preferred_language || "en")
+        : getSpeechLocale(language);
     rec.interimResults = false;
     rec.maxAlternatives = 1;
 
@@ -526,7 +537,10 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
             await loadWorkspaceData();
             if (!callActiveRef.current) return;
             setVoiceCallPhase("speaking");
-            await speakText(res.command_result.assistant_message.content, currentLang);
+            await speakText(
+              res.command_result.assistant_message.content,
+              res.command_result.assistant_message.language || currentLang
+            );
             if (callActiveRef.current) runVoiceCallTurn();
           } catch (err: any) {
             setErrorBanner(err.message || "Voice turn could not be completed.");
@@ -547,7 +561,10 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
     }
 
     const rec = new SpeechRecognition();
-    rec.lang = SPEECH_LOCALE_MAP[currentLang];
+    rec.lang =
+      currentLang === "auto"
+        ? getSpeechLocale(preference?.preferred_language || "en")
+        : getSpeechLocale(currentLang);
     rec.interimResults = false;
     rec.maxAlternatives = 1;
     let gotSpeech = false;
@@ -579,7 +596,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
         await loadWorkspaceData();
         if (!callActiveRef.current) return;
         setVoiceCallPhase("speaking");
-        await speakText(res.assistant_message.content, currentLang);
+        await speakText(res.assistant_message.content, res.assistant_message.language || currentLang);
         if (wantsEnd) {
           endVoiceCall();
         } else if (callActiveRef.current) {
@@ -643,14 +660,22 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
     setIsCallMuted(false);
     setVoiceCallPhase("speaking");
 
-    const greeting =
-      currentLang === "hi"
-        ? `नमस्ते! मैं ${assistantLabel} हूँ। बोलिए, मैं आपकी क्या मदद कर सकता हूँ?`
-        : currentLang === "kn"
-        ? `ನಮಸ್ಕಾರ! ನಾನು ${assistantLabel}. ಹೇಳಿ, ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?`
-        : `Hi there! I'm ${assistantLabel}. I'm listening — how can I help you today?`;
+    const activeSpeakLang =
+      currentLang === "auto"
+        ? normalizeLanguageCode(preference?.preferred_language || "en")
+        : currentLang;
+    const greetingMap: Record<string, string> = {
+      hi: `नमस्ते! मैं ${assistantLabel} हूँ। बोलिए, मैं आपकी क्या मदद कर सकता हूँ?`,
+      kn: `ನಮಸ್ಕಾರ! ನಾನು ${assistantLabel}. ಹೇಳಿ, ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?`,
+      ta: `வணக்கம்! நான் ${assistantLabel}. சொல்லுங்கள், இன்று நான் எவ்வாறு உதவ முடியும்?`,
+      te: `నమస్కారం! నేను ${assistantLabel}. చెప్పండి, ఈరోజు నేను ఎలా సహాయం చేయగలను?`,
+      ml: `നമസ്കാരം! ഞാൻ ${assistantLabel} ആണ്. പറയൂ, ഇന്ന് ഞാൻ എങ്ങനെ സഹായിക്കാം?`,
+      mr: `नमस्कार! मी ${assistantLabel} आहे. बोला, आज मी तुमची कशी मदत करू शकतो?`,
+      en: `Hi there! I'm ${assistantLabel}. I'm listening — how can I help you today?`,
+    };
+    const greeting = greetingMap[activeSpeakLang] || greetingMap.en;
 
-    await speakText(greeting, currentLang);
+    await speakText(greeting, activeSpeakLang);
     if (callActiveRef.current) {
       runVoiceCallTurn();
     }
@@ -756,6 +781,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
     if (!preview) return null;
 
     const interactiveActions = [
+      "DIAL_NOW",
       "SCHEDULE_CALL",
       "CREATE_AUTOMATION",
       "SEND_EMAIL",
@@ -797,7 +823,21 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
           : preview.action_type === "CREATE_AUTOMATION"
           ? `Create a ${preview.frequency || "WEEKLY"} reminder for ${chosen.name}`
           : `Call ${chosen.name}`;
-      await handleSend(`${actionVerb} in ${preview.language === "hi" ? "Hindi" : preview.language === "kn" ? "Kannada" : "English"}`);
+      const langName =
+        preview.language === "hi"
+          ? "Hindi"
+          : preview.language === "kn"
+          ? "Kannada"
+          : preview.language === "ta"
+          ? "Tamil"
+          : preview.language === "te"
+          ? "Telugu"
+          : preview.language === "ml"
+          ? "Malayalam"
+          : preview.language === "mr"
+          ? "Marathi"
+          : "English";
+      await handleSend(`${actionVerb} in ${langName}`);
     };
 
     return (
@@ -818,6 +858,8 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
                 ? "Preference Update Proposal"
                 : isAddContact
                 ? "New Contact Proposal"
+                : preview.action_type === "DIAL_NOW"
+                ? "AI Outbound Call"
                 : "Call Schedule Proposal"}
             </span>
           </div>
@@ -833,7 +875,9 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
             {msg.action_status === "PENDING_CONFIRMATION"
               ? "Ready to Confirm"
               : msg.action_status === "EXECUTED"
-              ? "Confirmed"
+              ? preview.action_type === "DIAL_NOW"
+                ? "AI Calling / Sent"
+                : "Confirmed"
               : msg.action_status === "CANCELLED"
               ? "Cancelled"
               : msg.action_status === "BLOCKED"
@@ -1229,16 +1273,53 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
       </div>
 
       {/* Unified Chat + Voice Command Console */}
-      <div className="xl:col-span-8 glass-card p-5 rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col min-h-[560px]">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25 }}
+        className="xl:col-span-8 glass-card p-5 rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col min-h-[560px]"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-brand-600 to-indigo-600 text-white flex items-center justify-center shadow-glow">
-              <Bot className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                {assistantName}
-              </h2>
+            <AIOrb
+              state={
+                (isListening || voiceCallPhase === "listening"
+                  ? "listening"
+                  : isSending || voiceCallPhase === "thinking"
+                  ? "thinking"
+                  : voiceCallPhase === "speaking"
+                  ? "speaking"
+                  : "ready") as AIAssistantState
+              }
+            />
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  {assistantName}
+                </h2>
+                <AIStatusIndicator
+                  state={
+                    (isListening || voiceCallPhase === "listening"
+                      ? "listening"
+                      : isSending || voiceCallPhase === "thinking"
+                      ? "thinking"
+                      : voiceCallPhase === "speaking"
+                      ? "speaking"
+                      : "ready") as AIAssistantState
+                  }
+                />
+              </div>
+              <VoiceWaveform
+                state={
+                  (isListening || voiceCallPhase === "listening"
+                    ? "listening"
+                    : isSending || voiceCallPhase === "thinking"
+                    ? "thinking"
+                    : voiceCallPhase === "speaking"
+                    ? "speaking"
+                    : "ready") as AIAssistantState
+                }
+              />
             </div>
           </div>
 
@@ -1288,13 +1369,15 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
             <Globe className="w-4 h-4 text-slate-400" />
             <select
               value={language}
-              onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "kn")}
+              onChange={(e) => setLanguage(e.target.value as AssistantLanguageOption)}
               aria-label="Assistant language"
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
             >
-              <option value="en">English (EN)</option>
-              <option value="hi">Hindi (HI)</option>
-              <option value="kn">Kannada (KN)</option>
+              {ASSISTANT_LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -1395,11 +1478,17 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
           {messages.map((msg) => {
             const isUser = msg.role === "user";
             return (
-              <div key={msg.id} className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+              <motion.div
+                key={msg.id}
+                initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.18 }}
+                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+              >
                 <div
                   className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs leading-relaxed ${
                     isUser
-                      ? "bg-gradient-to-r from-brand-600 to-indigo-600 text-white"
+                      ? "bg-gradient-to-r from-brand-600 to-indigo-600 text-white shadow-xs"
                       : "bg-slate-100/90 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700"
                   }`}
                 >
@@ -1419,9 +1508,30 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
                   </div>
                   {!isUser && renderPreviewCard(msg)}
                 </div>
-              </div>
+              </motion.div>
             );
           })}
+          {isSending && (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="flex justify-start"
+            >
+              <div className="px-4 py-2.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 flex items-center gap-1.5">
+                {[0, 1, 2].map((dot) => (
+                  <motion.span
+                    key={dot}
+                    animate={{ y: [0, -4, 0], opacity: [0.45, 1, 0.45] }}
+                    transition={{ duration: 0.65, repeat: Infinity, delay: dot * 0.14 }}
+                    className="w-1.5 h-1.5 rounded-full bg-brand-600 dark:bg-[#B7F34A]"
+                  />
+                ))}
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-300 ml-1">
+                  {assistantName} is responding...
+                </span>
+              </div>
+            </motion.div>
+          )}
         </div>
 
         <form
@@ -1459,7 +1569,7 @@ export default function AssistantChat({ preference }: AssistantChatProps) {
             <span>{isSending ? "Working..." : "Send"}</span>
           </button>
         </form>
-      </div>
+      </motion.div>
     </div>
   );
 }

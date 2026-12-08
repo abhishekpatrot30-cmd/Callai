@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, Field, ConfigDict
+from backend.app.core.languages import LANGUAGE_PATTERN
 from backend.app.models.call import CallStatus
 from backend.app.schemas.contact import ContactResponse
 from backend.app.schemas.message import MessageResponse
@@ -23,7 +24,7 @@ class CallScheduleCreate(BaseModel):
     audio_asset_id: Optional[int] = None
     scheduled_time: datetime
     timezone: str = Field(default="Asia/Kolkata")
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     voice_identifier: str = Field(default="alloy")
     call_purpose: Optional[str] = Field(default=None, max_length=255)
     ai_instructions: Optional[str] = Field(default=None, max_length=2000)
@@ -36,7 +37,7 @@ class CallDialNowRequest(BaseModel):
     message_id: Optional[int] = None
     audio_asset_id: Optional[int] = None
     timezone: str = Field(default="Asia/Kolkata")
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     voice_identifier: str = Field(default="alloy")
     call_purpose: Optional[str] = Field(default=None, max_length=255)
     ai_instructions: Optional[str] = Field(default=None, max_length=2000)
@@ -47,7 +48,7 @@ class CallDialNowRequest(BaseModel):
 class CallScheduleUpdate(BaseModel):
     scheduled_time: Optional[datetime] = None
     timezone: Optional[str] = None
-    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    language: Optional[str] = Field(default=None, pattern=LANGUAGE_PATTERN)
     voice_identifier: Optional[str] = None
     call_purpose: Optional[str] = Field(default=None, max_length=255)
     ai_instructions: Optional[str] = Field(default=None, max_length=2000)
@@ -67,7 +68,7 @@ class LiveCallComplete(BaseModel):
     transcript: str
     summary: Optional[str] = None
     action_items: Optional[str] = None
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     status: CallStatus = CallStatus.COMPLETED
 
 

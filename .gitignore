@@ -17,6 +17,9 @@ backend/.venv/
 env/
 venv/
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 *.sqlite3
 storage/
 .pytest_cache/

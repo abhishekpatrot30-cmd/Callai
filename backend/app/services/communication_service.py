@@ -366,7 +366,7 @@ class CommunicationService:
         twilio_code = str(headers.get("X-Twilio-Error-Code") or getattr(exc, "code", "") or "").strip()
         detail_lower = str(getattr(exc, "detail", exc)).lower()
         return (
-            twilio_code in {"21608", "21219"}
+            twilio_code in {"21608", "21219", "21408", "60410"}
             or "trial account" in detail_lower
             or "verified caller ids" in detail_lower
             or "unverified" in detail_lower
@@ -477,6 +477,14 @@ class CommunicationService:
                             "email_target": fallback_email,
                         }
 
+                if allow_unconfigured_local:
+                    logger.info(f"[SMS OTP] Trial SMS fallback to local mode for {target_clean}")
+                    return {
+                        "delivery_method": "local",
+                        "code": code,
+                        "email_target": None,
+                    }
+
                 await _invalidate_pending_code()
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -486,6 +494,41 @@ class CommunicationService:
                         "or register with a valid email address."
                     ),
                 )
+
+        if TwilioVerifyClient.has_programmable_sms():
+            try:
+                await TwilioVerifyClient.send_programmable_sms(
+                    target_clean,
+                    f"Your {settings.APP_NAME} sign-in code is: {code}. Valid for {expiry_minutes} minutes.",
+                )
+                return {
+                    "delivery_method": "twilio_sms",
+                    "code": code,
+                    "email_target": None,
+                }
+            except Exception as exc:
+                logger.warning(f"[Phone OTP] Programmable SMS could not send to {target_clean} ({exc}); falling back.")
+                if fallback_email and bool((settings.SMTP_HOST or "").strip()):
+                    sent = await cls.send_email_verification(
+                        email=fallback_email,
+                        code=code,
+                        full_name=full_name,
+                        purpose="phone_login_fallback",
+                    )
+                    if sent:
+                        return {
+                            "delivery_method": "email_fallback",
+                            "code": code,
+                            "email_target": fallback_email,
+                        }
+                if allow_unconfigured_local:
+                    return {
+                        "delivery_method": "local",
+                        "code": code,
+                        "email_target": None,
+                    }
+                await _invalidate_pending_code()
+                raise
 
         if allow_unconfigured_local or bool(os.environ.get("PYTEST_CURRENT_TEST")):
             logger.info(f"[SMS OTP] To: {target_clean} | Verification code queued in local mode")

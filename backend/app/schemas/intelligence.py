@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field
+from backend.app.core.languages import LANGUAGE_PATTERN
 
 
 class AssistantMemoryCreate(BaseModel):
@@ -68,7 +69,7 @@ class CallSummaryResponse(BaseModel):
 
 class InboundRouteCreate(BaseModel):
     phone_number: str = Field(..., min_length=7, max_length=32)
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     greeting_en: Optional[str] = Field(default=None, max_length=500)
     greeting_hi: Optional[str] = Field(default=None, max_length=500)
     greeting_kn: Optional[str] = Field(default=None, max_length=500)
@@ -81,7 +82,7 @@ class InboundRouteCreate(BaseModel):
 
 
 class InboundRouteUpdate(BaseModel):
-    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    language: Optional[str] = Field(default=None, pattern=LANGUAGE_PATTERN)
     greeting_en: Optional[str] = Field(default=None, max_length=500)
     greeting_hi: Optional[str] = Field(default=None, max_length=500)
     greeting_kn: Optional[str] = Field(default=None, max_length=500)

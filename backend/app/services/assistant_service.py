@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, status
+from backend.app.core.config import settings
+from backend.app.core.languages import detect_language_from_text, normalize_language_code
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -102,23 +104,235 @@ async def update_user_preference(
     return pref
 
 
+_QUERY_NOISE_WORDS = {
+    "recipient", "from", "my", "in", "contact", "contacts", "detail", "details",
+    "anyone", "someone", "somebody", "anybody", "any", "one", "now", "immediately",
+    "please", "to", "for", "ai", "call", "dial", "the", "a", "an",
+}
+
+
 async def _find_user_contacts(db: AsyncSession, user_id: int, query: Optional[str]) -> List[Contact]:
-    stmt = select(Contact).where(Contact.user_id == user_id)
-    if query:
-        clean_q = query.strip()
-        digits = re.sub(r"\D", "", clean_q)
-        like_pat = f"%{clean_q}%"
-        conditions = [
-            Contact.name.ilike(like_pat),
-            Contact.first_name.ilike(like_pat),
-            Contact.last_name.ilike(like_pat),
-            Contact.phone.ilike(like_pat),
-        ]
-        if len(digits) >= 7:
-            conditions.append(Contact.phone.ilike(f"%{digits[-10:]}%"))
-        stmt = stmt.where(or_(*conditions))
-    res = await db.execute(stmt.order_by(Contact.name.asc()).limit(10))
-    return list(res.scalars().all())
+    base_res = await db.execute(
+        select(Contact).where(Contact.user_id == user_id).order_by(Contact.name.asc()).limit(250)
+    )
+    all_contacts = list(base_res.scalars().all())
+    if not query or not all_contacts:
+        return all_contacts[:15]
+
+    raw_q = query.strip()
+    tokens = [t for t in re.split(r"\s+", raw_q) if t and t.lower() not in _QUERY_NOISE_WORDS]
+    clean_q = " ".join(tokens).strip()
+    if not clean_q:
+        return all_contacts[:15]
+
+    lower_q = clean_q.lower()
+    digits = re.sub(r"\D", "", clean_q)
+    scored: List[tuple[int, Contact]] = []
+    for c in all_contacts:
+        score = 0
+        c_name = (c.name or "").strip().lower()
+        c_first = (c.first_name or "").strip().lower()
+        c_last = (c.last_name or "").strip().lower()
+        c_comp = (c.company or c.organization or "").strip().lower()
+        c_email = (c.email or "").strip().lower()
+        c_digits = re.sub(r"\D", "", c.phone or "")
+
+        if digits and len(digits) >= 7 and c_digits.endswith(digits[-10:]):
+            score += 100
+        elif digits and len(digits) >= 4 and digits in c_digits:
+            score += 45
+
+        if c_name == lower_q:
+            score += 90
+        elif c_first == lower_q or c_last == lower_q:
+            score += 75
+        elif c_name.startswith(lower_q) or c_first.startswith(lower_q):
+            score += 60
+        elif lower_q in c_name or lower_q in c_comp or lower_q in c_email:
+            score += 45
+        else:
+            token_hits = sum(
+                1
+                for tok in tokens
+                if len(tok) >= 2 and (tok.lower() in c_name or tok.lower() in c_comp or tok.lower() in c_email)
+            )
+            if token_hits > 0:
+                score += 20 * token_hits
+
+        if score > 0:
+            scored.append((score, c))
+
+    scored.sort(key=lambda item: (-item[0], (item[1].name or "").lower()))
+    return [item[1] for item in scored[:15]]
+
+
+async def _execute_immediate_ai_call(
+    db: AsyncSession,
+    *,
+    user: User,
+    contact: Contact,
+    pref: UserPreference,
+    message_text: str,
+    msg_title: str,
+    lang: str,
+    tz: str,
+    call_purpose: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> Dict[str, Any]:
+    from backend.app.api.v1.automations import check_outbound_consent_not_revoked, validate_dialable_phone
+    from backend.app.services.telephony_service import TelephonyService
+
+    dialable_phone = validate_dialable_phone(contact.phone)
+    latest_consent = await check_outbound_consent_not_revoked(
+        db=db,
+        user_id=user.id,
+        contact_id=contact.id,
+        phone_number=dialable_phone,
+    )
+
+    voice_id = pref.preferred_voice or "alloy"
+    now = datetime.now(timezone.utc)
+    configured_provider = (settings.TELEPHONY_PROVIDER or "mock").strip().lower()
+
+    saved_msg = Message(
+        user_id=user.id,
+        title=(msg_title or f"Assistant Call for {contact.name}")[:255],
+        content=message_text,
+        language=lang,
+        tone=pref.communication_style or "polite",
+        is_ai_generated=True,
+        is_approved_by_user=True,
+    )
+    db.add(saved_msg)
+    await db.flush()
+
+    schedule = CallSchedule(
+        user_id=user.id,
+        contact_id=contact.id,
+        message_id=saved_msg.id,
+        scheduled_time=now,
+        timezone=tz,
+        language=lang,
+        voice_identifier=voice_id,
+        call_purpose=(call_purpose or "").strip() or None,
+        status=CallStatus.INITIATING,
+        attempts_count=1,
+    )
+    db.add(schedule)
+    if latest_consent is None:
+        db.add(
+            build_explicit_consent_record(
+                user_id=user.id,
+                contact_id=contact.id,
+                phone_number=dialable_phone,
+                consent_channel="ASSISTANT_AUTO_CALL",
+                ip_address=ip_address,
+                proof_notes=f"User instructed AI Assistant to call {contact.name}",
+            )
+        )
+    await db.flush()
+
+    attempt = CallAttempt(
+        schedule_id=schedule.id,
+        attempt_number=1,
+        telephony_provider=configured_provider,
+        status="INITIATING",
+        attempted_at=now,
+    )
+    db.add(attempt)
+    await db.flush()
+
+    telephony_result = await TelephonyService.initiate_call(
+        to_phone=dialable_phone,
+        message_text=message_text,
+        voice_id=voice_id,
+        language=lang,
+        schedule_id=schedule.id,
+    )
+    finished_at = datetime.now(timezone.utc)
+    provider_used = telephony_result.get("provider", configured_provider)
+
+    if telephony_result.get("success"):
+        schedule.telephony_session_id = telephony_result.get("call_sid")
+        attempt.telephony_provider = provider_used
+        attempt.provider_call_sid = schedule.telephony_session_id
+        if provider_used == "mock":
+            schedule.status = CallStatus.COMPLETED
+            attempt.status = "COMPLETED"
+            attempt.ended_at = finished_at
+            db.add(
+                CallLog(
+                    user_id=user.id,
+                    schedule_id=schedule.id,
+                    contact_id=contact.id,
+                    message_id=saved_msg.id,
+                    language=lang,
+                    direction="OUTBOUND",
+                    recipient_phone=dialable_phone,
+                    telephony_provider="mock",
+                    telephony_call_sid=schedule.telephony_session_id,
+                    status=CallStatus.COMPLETED,
+                    call_outcome="COMPLETED",
+                    call_purpose=(call_purpose or "").strip() or None,
+                    ai_provider_used="builtin",
+                    duration_seconds=round(max(3.0, len(message_text) / 14.0), 1),
+                    transcript=message_text,
+                    summary=f"AI Assistant automatically called {contact.name} ({dialable_phone}) in {lang.upper()}.",
+                    action_items=json.dumps([]),
+                    started_at=now,
+                    ended_at=finished_at,
+                )
+            )
+        else:
+            schedule.status = CallStatus.IN_PROGRESS
+            attempt.status = "IN_PROGRESS"
+    else:
+        error_msg = telephony_result.get("error", "Carrier dispatch rejected")
+        schedule.status = CallStatus.FAILED
+        attempt.telephony_provider = provider_used
+        attempt.status = "FAILED"
+        attempt.error_message = error_msg
+        attempt.ended_at = finished_at
+        db.add(
+            CallLog(
+                user_id=user.id,
+                schedule_id=schedule.id,
+                contact_id=contact.id,
+                message_id=saved_msg.id,
+                language=lang,
+                direction="OUTBOUND",
+                recipient_phone=dialable_phone,
+                telephony_provider=provider_used,
+                telephony_call_sid=schedule.telephony_session_id or f"FAIL_{schedule.id}",
+                status=CallStatus.FAILED,
+                call_outcome="FAILED",
+                call_purpose=(call_purpose or "").strip() or None,
+                duration_seconds=0.0,
+                failure_reason=error_msg,
+                started_at=now,
+                ended_at=finished_at,
+            )
+        )
+
+    await db.flush()
+    await AuditService.log_action(
+        db=db,
+        action="ASSISTANT_AUTO_CALL",
+        actor_id=user.id,
+        actor_email=user.email,
+        target_type="CALL_SCHEDULE",
+        target_id=str(schedule.id),
+        details=f"AI Assistant auto-called {contact.name} ({dialable_phone}) via {provider_used}: {schedule.status.value}",
+        ip_address=ip_address,
+    )
+    return {
+        "schedule_id": schedule.id,
+        "message_id": saved_msg.id,
+        "status": schedule.status.value,
+        "provider": provider_used,
+        "call_sid": schedule.telephony_session_id,
+        "error": telephony_result.get("error"),
+    }
 
 
 async def _get_latest_consent_status(
@@ -145,7 +359,21 @@ async def handle_assistant_command(
     approved_memories = await list_user_memories(db, user.id, active_only=True)
     memory_keys = [m.memory_key for m in approved_memories[:5]]
     effective_tz = req.timezone or pref.timezone or user.timezone or "Asia/Kolkata"
-    effective_lang = req.language or parsed_intent.target_language or pref.preferred_language or "en"
+    raw_req_lang = (req.language or "").strip().lower()
+    if raw_req_lang == "auto":
+        effective_lang = normalize_language_code(
+            parsed_intent.target_language
+            or parsed_intent.language
+            or detect_language_from_text(req.message, fallback="en")
+        )
+    else:
+        effective_lang = normalize_language_code(
+            parsed_intent.target_language
+            or raw_req_lang
+            or parsed_intent.language
+            or pref.preferred_language
+            or "en"
+        )
 
     # 1. Load or create user-owned Conversation
     if req.conversation_id is not None:
@@ -568,10 +796,18 @@ async def handle_assistant_command(
             },
         )
     elif parsed_intent.intent in ("SCHEDULE_CALL", "CREATE_AUTOMATION"):
-        matches = await _find_user_contacts(db, user.id, parsed_intent.contact_query)
-        # If multiple or zero matches, still handle gracefully
-        selected_contact = matches[0] if len(matches) == 1 else (matches[0] if parsed_intent.contact_query and matches else None)
-        scheduled_utc = parsed_intent.scheduled_time_utc or (datetime.now(timezone.utc) + timedelta(hours=1))
+        is_generic_call = bool((parsed_intent.extra or {}).get("generic_contact_call"))
+        is_immediate_call = bool((parsed_intent.extra or {}).get("immediate")) and parsed_intent.intent == "SCHEDULE_CALL"
+        all_user_contacts = await _find_user_contacts(db, user.id, None)
+        matches = (
+            all_user_contacts
+            if is_generic_call or not parsed_intent.contact_query
+            else await _find_user_contacts(db, user.id, parsed_intent.contact_query)
+        )
+        selected_contact = matches[0] if matches else None
+        scheduled_utc = parsed_intent.scheduled_time_utc or (
+            datetime.now(timezone.utc) if is_immediate_call else (datetime.now(timezone.utc) + timedelta(hours=1))
+        )
         tz_obj = get_tzinfo(effective_tz)
         local_label = scheduled_utc.astimezone(tz_obj).strftime("%d %b %Y, %I:%M %p %Z")
 
@@ -580,66 +816,131 @@ async def handle_assistant_command(
         can_execute = False
 
         if not selected_contact:
-            blocking_reason = (
-                f"No contact matching '{parsed_intent.contact_query or 'recipient'}' was found in your Contacts. "
-                "Please select a contact or add them first."
-            )
+            if not all_user_contacts:
+                blocking_reason = (
+                    "Your Contacts list is currently empty. Add at least one contact on the Contacts page and I can call them right away."
+                )
+            elif parsed_intent.contact_query:
+                blocking_reason = (
+                    f"No saved contact matched '{parsed_intent.contact_query}'. "
+                    "Select one of your saved contacts below or add a new contact first."
+                )
+            else:
+                blocking_reason = "Please choose which saved contact you would like me to call."
             reply_text = blocking_reason
         elif len(matches) > 1 and parsed_intent.contact_query:
-            # Exact first-name / full-name disambiguation check
-            exact = [m for m in matches if m.name.lower() == parsed_intent.contact_query.lower() or (m.first_name or "").lower() == parsed_intent.contact_query.lower()]
-            if len(exact) == 1:
-                selected_contact = exact[0]
-            else:
-                selected_contact = matches[0]
+            exact = [
+                m
+                for m in matches
+                if m.name.lower() == parsed_intent.contact_query.lower()
+                or (m.first_name or "").lower() == parsed_intent.contact_query.lower()
+            ]
+            selected_contact = exact[0] if len(exact) == 1 else matches[0]
 
         if selected_contact:
-            consent_status, _ = await _get_latest_consent_status(
-                db, user.id, selected_contact.id, selected_contact.phone
-            )
-            if consent_status == "REVOKED":
+            own_digits = re.sub(r"\D", "", user.phone or "")[-10:]
+            target_digits = re.sub(r"\D", "", selected_contact.phone or "")[-10:]
+            if own_digits and target_digits and own_digits == target_digits:
                 blocking_reason = (
-                    f"Outbound AI call consent is REVOKED for {selected_contact.name} ({selected_contact.phone}). "
-                    "Please re-grant consent before scheduling."
+                    f"{selected_contact.name} ({selected_contact.phone}) is your own linked phone number. "
+                    "Please choose another contact to place an outbound call."
                 )
                 reply_text = blocking_reason
             else:
-                can_execute = True
+                consent_status, _ = await _get_latest_consent_status(
+                    db, user.id, selected_contact.id, selected_contact.phone
+                )
+                if consent_status == "REVOKED":
+                    blocking_reason = (
+                        f"Outbound AI call consent is REVOKED for {selected_contact.name} ({selected_contact.phone}). "
+                        "Please re-grant consent before calling or scheduling."
+                    )
+                    reply_text = blocking_reason
+                else:
+                    can_execute = True
 
+        from backend.app.core.languages import get_explicit_language_override
+
+        explicit_req_lang = get_explicit_language_override(req.message)
+        call_lang = (
+            explicit_req_lang
+            if explicit_req_lang
+            else (
+                normalize_language_code(selected_contact.preferred_language, effective_lang)
+                if selected_contact and selected_contact.preferred_language
+                else effective_lang
+            )
+        )
         suggestion = await AIService.generate_message_suggestion(
             intent=parsed_intent.topic or ("Scheduled reminder call" if parsed_intent.intent == "CREATE_AUTOMATION" else "Personal reminder call"),
-            language=effective_lang,
+            language=call_lang,
             tone=pref.communication_style or "polite",
             recipient_name=selected_contact.name if selected_contact else (parsed_intent.contact_query or ""),
         )
 
-        action_type = "CREATE_AUTOMATION" if parsed_intent.intent == "CREATE_AUTOMATION" else "SCHEDULE_CALL"
+        action_type = (
+            "CREATE_AUTOMATION"
+            if parsed_intent.intent == "CREATE_AUTOMATION"
+            else ("DIAL_NOW" if is_immediate_call else "SCHEDULE_CALL")
+        )
         freq = parsed_intent.frequency or "ONCE"
-        if can_execute and selected_contact:
+        requires_confirm = can_execute
+        extra_preview_data: Dict[str, Any] = {}
+
+        if is_immediate_call and can_execute and selected_contact:
+            call_res = await _execute_immediate_ai_call(
+                db,
+                user=user,
+                contact=selected_contact,
+                pref=pref,
+                message_text=suggestion["suggested_content"],
+                msg_title=suggestion["suggested_title"],
+                lang=call_lang,
+                tz=effective_tz,
+                call_purpose=parsed_intent.topic,
+            )
+            requires_confirm = False
+            can_execute = False
+            action_status = "EXECUTED" if call_res["status"] != "FAILED" else "BLOCKED"
+            extra_preview_data = {
+                "schedule_id": call_res["schedule_id"],
+                "call_status": call_res["status"],
+                "telephony_provider": call_res["provider"],
+                "call_sid": call_res["call_sid"],
+            }
+            if call_res["status"] == "FAILED":
+                blocking_reason = call_res["error"] or "Call could not be dispatched."
+                reply_text = f"Tried calling {selected_contact.name} ({selected_contact.phone}), but dispatch failed: {blocking_reason}"
+            else:
+                reply_text = (
+                    f"Calling {selected_contact.name} ({selected_contact.phone}) now in {call_lang.upper()} "
+                    f"via {call_res['provider'].upper()} (Status: {call_res['status']}, Schedule #{call_res['schedule_id']})."
+                )
+        elif can_execute and selected_contact:
             if action_type == "CREATE_AUTOMATION":
                 reply_text = (
                     f"Ready to create a {freq} automation for {selected_contact.name} ({selected_contact.phone}) "
-                    f"starting {local_label} in {effective_lang.upper()}. Please confirm to activate."
+                    f"starting {local_label} in {call_lang.upper()}. Please confirm to activate."
                 )
             else:
                 reply_text = (
                     f"Ready to schedule a call to {selected_contact.name} ({selected_contact.phone}) "
-                    f"for {local_label} in {effective_lang.upper()}. Please confirm before I schedule it."
+                    f"for {local_label} in {call_lang.upper()}. Please confirm before I schedule it."
                 )
             action_status = "PENDING_CONFIRMATION"
         else:
             action_status = "BLOCKED"
 
-        candidate_list = matches if matches else await _find_user_contacts(db, user.id, None)
+        candidate_list = matches if matches else all_user_contacts
         preview = AssistantActionPreview(
             action_type=action_type,
-            requires_confirmation=can_execute,
+            requires_confirmation=requires_confirm,
             can_execute=can_execute,
             status=action_status,
             contact_id=selected_contact.id if selected_contact else None,
             contact_name=selected_contact.name if selected_contact else None,
             contact_phone=selected_contact.phone if selected_contact else None,
-            language=effective_lang,
+            language=call_lang,
             timezone=effective_tz,
             frequency=freq,
             scheduled_time=scheduled_utc,
@@ -650,6 +951,7 @@ async def handle_assistant_command(
             consent_status=consent_status,
             blocking_reason=blocking_reason,
             data={
+                **extra_preview_data,
                 "candidate_contacts": [
                     {"id": m.id, "name": m.name, "phone": m.phone}
                     for m in candidate_list
@@ -957,6 +1259,28 @@ async def confirm_assistant_action(
             summary=f"Confirmed and processed SMS to {contact.name} ({dispatch.status}).",
             created_message_id=saved_msg.id,
             created_dispatch_id=dispatch.id,
+        )
+
+    if action_type == "DIAL_NOW":
+        dial_res = await _execute_immediate_ai_call(
+            db,
+            user=user,
+            contact=contact,
+            pref=pref,
+            message_text=msg_content,
+            msg_title=msg_title,
+            lang=lang,
+            tz=tz,
+            ip_address=request.client.host if request.client else None,
+        )
+        msg.action_status = "EXECUTED"
+        await db.commit()
+        return AssistantConfirmResponse(
+            message_id=msg.id,
+            action_status="EXECUTED",
+            summary=f"Confirmed and initiated AI call to {contact.name} ({dial_res['status']}).",
+            created_schedule_id=dial_res["schedule_id"],
+            created_message_id=dial_res["message_id"],
         )
 
     if action_type == "CREATE_AUTOMATION":

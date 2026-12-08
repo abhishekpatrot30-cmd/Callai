@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
 from backend.app.core.config import settings
+from backend.app.core.languages import SUPPORTED_LANGUAGES_SET, normalize_language_code
 from backend.app.services.ai_provider_manager import ai_provider_manager
 from backend.app.services.ai_service import AIService
 from backend.app.services.speech_service import SpeechService
@@ -61,7 +62,7 @@ class UnifiedVoiceSpeechAdapter(SpeechToTextAdapter, TextToSpeechAdapter):
         detected = SpeechService.detect_language(clean_hint, fallback=hint_language or "en") if clean_hint else (hint_language or "en")
         return {
             "transcript": clean_hint,
-            "language": detected if detected in ("en", "hi", "kn") else "en",
+            "language": normalize_language_code(detected),
             "provider": "twilio_gather" if clean_hint else "empty",
         }
 
@@ -99,7 +100,57 @@ HANDOFF_PHRASES = (
     "ಮಾಲೀಕರ",
     "ಮಾತನಾಡ",
     "ಸಂಪರ್ಕಿಸಿ",
+    "மனிதர்",
+    "உரிமையாளர்",
+    "பேச வேண்டும்",
+    "మాట్లాడాలి",
+    "యజమాని",
+    "ഓണർ",
+    "സംസാരിക്കണം",
+    "मालकाशी",
+    "माणसाशी",
 )
+
+
+_AI_IDENTITY_NOTICE = {
+    "hi": "यह कॉल {assistant} एआई सहायक द्वारा संचालित है।",
+    "kn": "ಈ ಕರೆಯನ್ನು {assistant} ಎಐ ಸಹಾಯಕ ನಿರ್ವಹಿಸುತ್ತಿದೆ.",
+    "ta": "இந்த அழைப்பு {assistant} ஏஐ உதவியாளரால் கையாளப்படுகிறது.",
+    "te": "ఈ కాల్ {assistant} ఏఐ సహాయకుడి ద్వారా నిర్వహించబడుతోంది.",
+    "ml": "ഈ കോൾ {assistant} എഐ അസിസ്റ്റന്റാണ് കൈകാര്യം ചെയ്യുന്നത്.",
+    "mr": "हा कॉल {assistant} एआय सहाय्यकाद्वारे हाताळला जात आहे.",
+    "en": "This call is assisted by {assistant} AI.",
+}
+
+_RECORDING_NOTICE = {
+    "hi": "गुणवत्ता और सहायता के लिए यह कॉल रिकॉर्ड की जा सकती है।",
+    "kn": "ಗುಣಮಟ್ಟ ಮತ್ತು ಸಹಾಯಕ್ಕಾಗಿ ಈ ಕರೆಯನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಬಹುದು.",
+    "ta": "தரம் மற்றும் உதவிக்காக இந்த அழைப்பு பதிவு செய்யப்படலாம்.",
+    "te": "నాణ్యత మరియు సహాయం కోసం ఈ కాల్ రికార్డ్ చేయబడవచ్చు.",
+    "ml": "ഗുണമേന്മയ്ക്കും സഹായത്തിനുമായി ഈ കോൾ റെക്കോർഡ് ചെയ്തേക്കാം.",
+    "mr": "गुणवत्तेसाठी आणि मदतीसाठी हा कॉल रेकॉर्ड केला जाऊ शकतो.",
+    "en": "This call may be recorded for accuracy and follow-up.",
+}
+
+_HANDOFF_FORWARD_TEXT = {
+    "hi": "जी बिल्कुल, मैं आपको अभी हमारे प्रतिनिधि से जोड़ रहा हूँ। कृपया लाइन पर बने रहें।",
+    "kn": "ಖಂಡಿತ, ನಾನು ನಿಮ್ಮನ್ನು ಈಗಲೇ ಮಾಲೀಕರು ಅಥವಾ ಪ್ರತಿನಿಧಿಗೆ ಸಂಪರ್ಕಿಸುತ್ತಿದ್ದೇನೆ. ದಯವಿಟ್ಟು ಲೈನ್‌ನಲ್ಲಿರಿ.",
+    "ta": "நிச்சயமாக, நான் உங்களை இப்போது உரிமையாளர் அல்லது பிரதிநிதியுடன் இணைக்கிறேன். தயவுசெய்து காத்திருக்கவும்.",
+    "te": "ఖచ్చితంగా, నేను మిమ్మల్ని ఇప్పుడు యజమాని లేదా ప్రతినిధికి కనెక్ట్ చేస్తున్నాను. దయచేసి లైన్‌లో ఉండండి.",
+    "ml": "തീർച്ചയായും, ഞാൻ ഇപ്പോൾ നിങ്ങളെ ഉടമയുമായി ബന്ധിപ്പിക്കാം. ദയവായി ലൈനിൽ തുടരുക.",
+    "mr": "नक्कीच, मी तुम्हाला आताच आमच्या प्रतिनिधीशी जोडत आहे. कृपया लाईनवर रहा.",
+    "en": "Certainly, I am transferring you to a human representative now. Please stay on the line.",
+}
+
+_HANDOFF_CALLBACK_TEXT = {
+    "hi": "मैंने आपका अनुरोध दर्ज कर लिया है कि मालिक आपसे व्यक्तिगत रूप से संपर्क करें। वे जल्द ही आपसे बात करेंगे। धन्यवाद।",
+    "kn": "ಮಾಲೀಕರು ನಿಮ್ಮೊಂದಿಗೆ ನೇರವಾಗಿ ಮಾತನಾಡಲು ವಿನಂತಿಸಿರುವುದನ್ನು ದಾಖಲಿಸಿದ್ದೇನೆ. ಅವರು ಶೀಘ್ರದಲ್ಲೇ ಸಂಪರ್ಕಿಸುತ್ತಾರೆ. ಧನ್ಯವಾದಗಳು.",
+    "ta": "உரிமையாளர் உங்களைத் தொடர்பு கொள்ள வேண்டும் என்ற கோரிக்கையை பதிவு செய்துள்ளேன். விரைவில் அழைப்பார். நன்றி.",
+    "te": "యజమాని మిమ్మల్ని వ్యక్తిగతంగా సంప్రదించాలని మీ అభ్యర్థనను నమోదు చేశాను. వారు త్వరలో మాట్లాడతారు. ధన్యవాదాలు.",
+    "ml": "ഉടമ നിങ്ങളെ നേരിട്ട് തിരിച്ചുവിളിക്കണമെന്ന അഭ്യർത്ഥന രേഖപ്പെടുത്തിയിട്ടുണ്ട്. ഉടൻ ബന്ധപ്പെടുന്നതാണ്. നന്ദി.",
+    "mr": "मालकांनी तुमच्याशी थेट संपर्क साधावा ही विनंती मी नोंदवली आहे. ते लवकरच बोलतील. धन्यवाद.",
+    "en": "I have prioritized your request for a human callback from the owner. They will reach out shortly. Goodbye.",
+}
 
 
 class VoiceOrchestratorService:
@@ -113,24 +164,15 @@ class VoiceOrchestratorService:
         include_ai_identity: bool = True,
         include_recording_notice: bool = False,
     ) -> str:
-        lang = (language or "en").lower()
+        lang = normalize_language_code(language)
         parts: List[str] = []
 
         if include_ai_identity:
-            if lang == "hi":
-                parts.append(f"यह कॉल {assistant_name} एआई सहायक द्वारा संचालित है।")
-            elif lang == "kn":
-                parts.append(f"ಈ ಕರೆಯನ್ನು {assistant_name} ಎಐ ಸಹಾಯಕ ನಿರ್ವಹಿಸುತ್ತಿದೆ.")
-            else:
-                parts.append(f"This call is assisted by {assistant_name} AI.")
+            tmpl = _AI_IDENTITY_NOTICE.get(lang, _AI_IDENTITY_NOTICE["en"])
+            parts.append(tmpl.format(assistant=assistant_name))
 
         if include_recording_notice:
-            if lang == "hi":
-                parts.append("गुणवत्ता और सहायता के लिए यह कॉल रिकॉर्ड की जा सकती है।")
-            elif lang == "kn":
-                parts.append("ಗುಣಮಟ್ಟ ಮತ್ತು ಸಹಾಯಕ್ಕಾಗಿ ಈ ಕರೆಯನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಬಹುದು.")
-            else:
-                parts.append("This call may be recorded for accuracy and follow-up.")
+            parts.append(_RECORDING_NOTICE.get(lang, _RECORDING_NOTICE["en"]))
 
         return " ".join(parts).strip()
 
@@ -145,18 +187,10 @@ class VoiceOrchestratorService:
 
     @staticmethod
     def build_handoff_message(language: str = "en", has_forwarding_number: bool = True) -> str:
-        lang = (language or "en").lower()
+        lang = normalize_language_code(language)
         if has_forwarding_number:
-            if lang == "hi":
-                return "जी बिल्कुल, मैं आपको अभी हमारे प्रतिनिधि से जोड़ रहा हूँ। कृपया लाइन पर बने रहें।"
-            if lang == "kn":
-                return "ಖಂಡಿತ, ನಾನು ನಿಮ್ಮನ್ನು ಈಗಲೇ ಮಾಲೀಕರು ಅಥವಾ ಪ್ರತಿನಿಧಿಗೆ ಸಂಪರ್ಕಿಸುತ್ತಿದ್ದೇನೆ. ದಯವಿಟ್ಟು ಲೈನ್‌ನಲ್ಲಿರಿ."
-            return "Certainly, I am transferring you to a human representative now. Please stay on the line."
-        if lang == "hi":
-            return "मैंने आपका अनुरोध दर्ज कर लिया है कि मालिक आपसे व्यक्तिगत रूप से संपर्क करें। वे जल्द ही आपसे बात करेंगे। धन्यवाद।"
-        if lang == "kn":
-            return "ಮಾಲೀಕರು ನಿಮ್ಮೊಂದಿಗೆ ನೇರವಾಗಿ ಮಾತನಾಡಲು ವಿನಂತಿಸಿರುವುದನ್ನು ದಾಖಲಿಸಿದ್ದೇನೆ. ಅವರು ಶೀಘ್ರದಲ್ಲೇ ಸಂಪರ್ಕಿಸುತ್ತಾರೆ. ಧನ್ಯವಾದಗಳು."
-        return "I have prioritized your request for a human callback from the owner. They will reach out shortly. Goodbye."
+            return _HANDOFF_FORWARD_TEXT.get(lang, _HANDOFF_FORWARD_TEXT["en"])
+        return _HANDOFF_CALLBACK_TEXT.get(lang, _HANDOFF_CALLBACK_TEXT["en"])
 
     @staticmethod
     def transcript_to_history_turns(transcript: Optional[str]) -> List[Dict[str, str]]:
@@ -288,7 +322,7 @@ class VoiceOrchestratorService:
             temperature=0.5,
             max_tokens=90,
             timeout=float(getattr(settings, "AI_REQUEST_TIMEOUT_SECONDS", 15.0) or 15.0),
-            language=language if language in ("en", "hi", "kn") else "en",
+            language=normalize_language_code(language),
         )
 
         async with httpx.AsyncClient(timeout=probe_req.timeout or 15.0) as client:
@@ -333,7 +367,7 @@ class VoiceOrchestratorService:
 
         active_qa = await AIService.answer_general_question(
             test_prompt,
-            language=language if language in ("en", "hi", "kn") else "en",
+            language=normalize_language_code(language),
         )
         return {
             "preferred_order": ai_provider_manager.get_provider_order() + ["builtin"],

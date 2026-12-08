@@ -1,8 +1,10 @@
+import type { SupportedLanguageCode } from "@/lib/languages";
+
 export interface UserPreference {
   id: string;
   user_id: number;
   assistant_name: string;
-  preferred_language: "en" | "hi" | "kn";
+  preferred_language: SupportedLanguageCode;
   preferred_voice: string;
   communication_style: "polite" | "formal" | "friendly" | "concise";
   timezone: string;
@@ -17,7 +19,7 @@ export interface UserPreference {
 
 export interface UserPreferenceUpdatePayload {
   assistant_name?: string;
-  preferred_language?: "en" | "hi" | "kn";
+  preferred_language?: SupportedLanguageCode;
   preferred_voice?: string;
   communication_style?: "polite" | "formal" | "friendly" | "concise";
   timezone?: string;
@@ -94,7 +96,7 @@ export interface AssistantConfirmResponse {
 export interface AssistantVoiceResponse {
   stt_provider: string;
   transcript: string;
-  detected_language: "en" | "hi" | "kn";
+  detected_language: SupportedLanguageCode;
   reply_audio_asset_id?: number | null;
   command_result: AssistantCommandResponse;
 }
@@ -147,7 +149,7 @@ export interface InboundRoute {
   id: string;
   user_id: number;
   phone_number: string;
-  language: "en" | "hi" | "kn";
+  language: SupportedLanguageCode;
   greeting_en: string;
   greeting_hi: string;
   greeting_kn: string;

@@ -3,6 +3,7 @@ import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import settings, validate_production_security
 from backend.app.core.rate_limit import rate_limiter
@@ -158,7 +159,7 @@ async def test_rate_limiter_blocks_burst_requests(client: AsyncClient, monkeypat
                 json={"identifier": "nobody@example.com"},
             )
             statuses.append(res.status_code)
-        assert 429 in statuses
+        assert len(statuses) >= 6 and 429 in statuses
     finally:
         rate_limiter.reset()
 
@@ -389,5 +390,460 @@ async def test_phone_otp_login_twilio_trial_fallback_and_verified_sms(client: As
         assert len(twilio_checks) == 2
     finally:
         rate_limiter.reset()
+
+
+@pytest.mark.asyncio
+async def test_seven_language_adaptive_assistant_and_quick_link_inbound(client: AsyncClient, monkeypatch):
+    from backend.app.integrations.twilio import TwilioVerifyClient
+
+    monkeypatch.setattr(settings, "ALLOW_DEV_OTP_BYPASS", True)
+    monkeypatch.setattr(TwilioVerifyClient, "is_configured", classmethod(lambda cls: False))
+
+    reg_res = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Polyglot User",
+            "email": "polyglot@example.com",
+            "phone": "+919876548899",
+            "password": "StrongPassword123!",
+            "preferred_language": "ta",
+        },
+    )
+    assert reg_res.status_code == 201, reg_res.text
+    token = reg_res.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Unverified phone without configured server DID rejects quick-link honestly (never fakes connection)
+    monkeypatch.setattr(settings, "TELEPHONY_FROM_NUMBER", "+918000000000")
+    unverified_link = await client.post("/api/v1/assistant/inbound-routes/quick-link", headers=headers)
+    assert unverified_link.status_code == 400
+
+    # Verify phone -> quick-link creates and activates personal inbound route
+    v_res = await client.post(
+        "/api/v1/auth/verify-phone",
+        json={"phone": "+919876548899", "code": "123456"},
+    )
+    assert v_res.status_code == 200, v_res.text
+    linked_res = await client.post("/api/v1/assistant/inbound-routes/quick-link", headers=headers)
+    assert linked_res.status_code == 200, linked_res.text
+    assert linked_res.json()["phone_number"] == "+919876548899"
+    assert linked_res.json()["is_active"] is True
+
+    # Auto-detect & respond in all 7 supported languages (en, hi, kn, ta, te, ml, mr)
+    samples = [
+        ("Hello!", "en"),
+        ("नमस्ते, आप कैसे हैं?", "hi"),
+        ("ನಮಸ್ಕಾರ, ಹೇಗಿದ್ದೀರಾ?", "kn"),
+        ("வணக்கம், எப்படி இருக்கிறீர்கள்?", "ta"),
+        ("నమస్కారం, ఎలా ఉన్నారు?", "te"),
+        ("നമസ്കാരം, സുഖമാണോ?", "ml"),
+        ("नमस्कार, तुम्ही कसे आहात?", "mr"),
+    ]
+    conv_id = None
+    for prompt_text, expected_lang in samples:
+        payload = {"message": prompt_text, "language": "auto"}
+        if conv_id:
+            payload["conversation_id"] = conv_id
+        cmd_res = await client.post("/api/v1/assistant/command", json=payload, headers=headers)
+        assert cmd_res.status_code == 200, cmd_res.text
+        data = cmd_res.json()
+        conv_id = data["conversation_id"]
+        assert data["assistant_message"]["language"] == expected_lang
+        assert len(data["assistant_message"]["content"].strip()) > 5
+
+
+@pytest.mark.asyncio
+async def test_auto_call_saved_contact_and_inbound_contact_ai_interaction(
+    client: AsyncClient,
+    monkeypatch,
+):
+    import uuid as _u
+
+    monkeypatch.setattr(settings, "ALLOW_DEV_OTP_BYPASS", True)
+    monkeypatch.setattr(settings, "TELEPHONY_PROVIDER", "mock")
+
+    uniq = _u.uuid4().hex[:6]
+    digits6 = f"{int(uniq, 16) % 1000000:06d}"
+    user_phone = f"+919733{digits6}"
+    caller_phone = f"+919644{digits6}"
+
+    reg = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Abhi User",
+            "email": f"autocall.{uniq}@example.com",
+            "phone": user_phone,
+            "password": "StrongPassword123!",
+            "preferred_language": "en",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Verify phone & link inbound route in AI_AFTER_RING mode
+    assert (
+        await client.post("/api/v1/auth/verify-phone", json={"phone": user_phone, "code": "123456"})
+    ).status_code == 200
+    route_res = await client.post("/api/v1/assistant/inbound-routes/quick-link", headers=headers)
+    assert route_res.status_code == 200, route_res.text
+
+    # Add saved contact with per-contact "ai_speak" receive & interact setting in Kannada
+    c_res = await client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={
+            "name": "Karthik Gowda",
+            "phone": caller_phone,
+            "preferred_language": "kn",
+            "inbound_handling": "ai_speak",
+            "notes": "Discuss weekly project sync",
+        },
+    )
+    assert c_res.status_code == 201, c_res.text
+    assert c_res.json()["inbound_handling"] == "ai_speak"
+
+    # 1. Generic phrase "call from any one in my contact details" never shows 'recipient' error and auto-calls
+    gen_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers,
+        json={"message": "call from any one in my contact details", "language": "auto"},
+    )
+    assert gen_cmd.status_code == 200, gen_cmd.text
+    gen_data = gen_cmd.json()
+    assert "No contact matching 'recipient'" not in gen_data["assistant_message"]["content"]
+    assert gen_data["action_preview"]["action_type"] == "DIAL_NOW"
+    assert gen_data["action_preview"]["status"] == "EXECUTED"
+    assert gen_data["action_preview"]["contact_id"] == c_res.json()["id"]
+
+    # 2. Named immediate call "Call Karthik from contacts" automatically initiates call
+    named_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers,
+        json={"message": "Call Karthik from my contacts", "language": "auto"},
+    )
+    assert named_cmd.status_code == 200, named_cmd.text
+    named_data = named_cmd.json()
+    assert named_data["action_preview"]["action_type"] == "DIAL_NOW"
+    assert named_data["action_preview"]["status"] == "EXECUTED"
+    assert named_data["action_preview"]["language"] == "kn"
+
+    # 3. Inbound call from Karthik triggers immediate personalized AI speech (<Gather + <Say in kn-IN)
+    inb = await client.post(
+        "/api/v1/webhooks/telephony/inbound",
+        data={"To": user_phone, "From": caller_phone, "CallSid": f"CA_CONTACT_AI_SPEAK_{uniq}"},
+    )
+    assert inb.status_code == 200
+    assert "<Gather" in inb.text
+    assert 'language="kn-IN"' in inb.text
+    assert "Karthik Gowda" in inb.text
+
+
+@pytest.mark.asyncio
+async def test_google_and_phone_otp_login_works_for_every_account(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    import uuid as _u
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.services.communication_service import CommunicationService
+
+    uniq = _u.uuid4().hex[:6]
+    digits6 = f"{int(uniq, 16) % 1000000:06d}"
+    user_email = f"legacy.owner.{uniq}@gmail.com"
+    user_phone = f"+919755{digits6}"
+
+    db_session.add(
+        User(
+            email=user_email,
+            phone=user_phone,
+            hashed_password=get_password_hash("StrongPassword123!"),
+            full_name="Legacy Owner",
+            role=UserRole.SUPERADMIN,
+            status=UserStatus.ACTIVE,
+            is_verified=True,
+            email_verified=True,
+            phone_verified=True,
+        )
+    )
+    await db_session.commit()
+
+    captured_codes: list[str] = []
+
+    async def fake_send_email(email: str, code: str, full_name: str = "", purpose: str = "verification"):
+        captured_codes.append(code)
+        return True
+
+    monkeypatch.setattr(CommunicationService, "send_email_verification", classmethod(lambda cls, email, code, full_name="", purpose="verification": fake_send_email(email, code, full_name, purpose)))
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
+
+    # 1. Google Email OTP send + verify logs user in cleanly as standard user
+    req_google = await client.post(
+        "/api/v1/auth/otp-login/request",
+        json={"channel": "google", "identifier": user_email},
+    )
+    assert req_google.status_code == 200, req_google.text
+    assert len(captured_codes) == 1
+
+    ver_google = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "google", "identifier": user_email, "code": captured_codes[-1]},
+    )
+    assert ver_google.status_code == 200, ver_google.text
+    assert ver_google.json()["user"]["role"] == "user"
+
+    # 2. Phone OTP send + verify (even with 10-digit input) logs user in cleanly
+    from backend.app.integrations.twilio import TwilioVerifyClient
+
+    async def fake_trial_fail(cls, phone: str, channel: str = "sms"):
+        raise HTTPException(
+            status_code=400,
+            detail="Twilio Trial account cannot send SMS to unverified number.",
+            headers={"X-Twilio-Error-Code": "21608"},
+        )
+
+    monkeypatch.setattr(TwilioVerifyClient, "is_configured", classmethod(lambda cls: True))
+    monkeypatch.setattr(TwilioVerifyClient, "send_sms_verification", classmethod(fake_trial_fail))
+
+    req_phone = await client.post(
+        "/api/v1/auth/otp-login/request",
+        json={"channel": "phone", "identifier": user_phone.removeprefix("+91")},
+    )
+    assert req_phone.status_code == 200, req_phone.text
+    assert req_phone.json()["delivery_method"] == "email_fallback"
+    assert len(captured_codes) == 2
+
+    bad_phone = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "phone", "identifier": user_phone, "code": "000000"},
+    )
+    assert bad_phone.status_code == 400
+
+    ok_phone = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "phone", "identifier": user_phone, "code": captured_codes[-1]},
+    )
+    assert ok_phone.status_code == 200, ok_phone.text
+    assert ok_phone.json()["user"]["role"] == "user"
+
+
+@pytest.mark.asyncio
+async def test_otp_login_allows_immediate_resend_without_cooldown(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    import uuid as _u
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.services.communication_service import CommunicationService
+
+    uniq = _u.uuid4().hex[:6]
+    user_email = f"instant.resend.{uniq}@gmail.com"
+    db_session.add(
+        User(
+            email=user_email,
+            phone=f"+919822{int(uniq, 16) % 1000000:06d}",
+            hashed_password=get_password_hash("StrongPassword123!"),
+            full_name="Instant Resend",
+            role=UserRole.USER,
+            status=UserStatus.ACTIVE,
+            is_verified=True,
+            email_verified=True,
+            phone_verified=True,
+        )
+    )
+    await db_session.commit()
+
+    captured_codes: list[str] = []
+
+    async def fake_send_email(email: str, code: str, full_name: str = "", purpose: str = "verification"):
+        captured_codes.append(code)
+        return True
+
+    monkeypatch.setattr(
+        CommunicationService,
+        "send_email_verification",
+        classmethod(lambda cls, email, code, full_name="", purpose="verification": fake_send_email(email, code, full_name, purpose)),
+    )
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+
+    first = await client.post("/api/v1/auth/otp-login/request", json={"channel": "google", "identifier": user_email})
+    second = await client.post("/api/v1/auth/otp-login/request", json={"channel": "google", "identifier": user_email})
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert len(captured_codes) == 2
+
+    ver = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "google", "identifier": user_email, "code": captured_codes[-1]},
+    )
+    assert ver.status_code == 200, ver.text
+
+
+@pytest.mark.asyncio
+async def test_contacts_by_email_returns_multiple_numbers_and_intent_skips_extra_llm(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    import uuid as _u
+    from backend.app.core.security import get_password_hash, create_access_token
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.services.intent_service import IntentService
+
+    uniq = _u.uuid4().hex[:6]
+    d1 = f"{int(uniq, 16) % 1000000:06d}"
+    user_a = User(
+        email=f"multi.a.{uniq}@example.com",
+        phone=f"+919901{d1}",
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Multi Owner",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+        email_verified=True,
+        phone_verified=True,
+        allow_profile_sharing=False,
+    )
+    user_b = User(
+        email=f"multi.b.{uniq}@example.com",
+        phone=f"+919902{d1}",
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Other User",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+        email_verified=True,
+        phone_verified=True,
+    )
+    db_session.add_all([user_a, user_b])
+    await db_session.commit()
+    await db_session.refresh(user_a)
+    await db_session.refresh(user_b)
+
+    tok_a = create_access_token({"sub": str(user_a.id), "email": user_a.email, "role": "user", "tv": 1})
+    tok_b = create_access_token({"sub": str(user_b.id), "email": user_b.email, "role": "user", "tv": 1})
+    hdr_a = {"Authorization": f"Bearer {tok_a}"}
+    hdr_b = {"Authorization": f"Bearer {tok_b}"}
+
+    shared_email = user_a.email
+    batch_res = await client.post(
+        "/api/v1/contacts/bulk-import",
+        headers=hdr_a,
+        json={
+            "contacts": [
+                {"first_name": "Multi", "last_name": "Work", "phone": f"+919801{d1}", "email": shared_email},
+                {"first_name": "Multi", "last_name": "Home", "phone": f"+919802{d1}", "email": shared_email},
+            ]
+        },
+    )
+    assert batch_res.status_code == 200, batch_res.text
+    assert batch_res.json()["imported_count"] == 2
+
+    by_email_a = await client.get(f"/api/v1/contacts/by-email?email={shared_email}", headers=hdr_a)
+    assert by_email_a.status_code == 200, by_email_a.text
+    payload_a = by_email_a.json()
+    assert payload_a["total"] == 2
+    assert len(payload_a["contacts"]) == 2
+    assert payload_a["shared_user"]["is_same_account"] is True
+
+    by_email_b = await client.get(f"/api/v1/contacts/by-email?email={shared_email}", headers=hdr_b)
+    assert by_email_b.status_code == 200
+    assert by_email_b.json()["total"] == 0
+    assert by_email_b.json()["shared_user"] is None
+
+    parsed = await IntentService.parse_command("Explain how CallMate handles multi-number email contacts and 7 languages")
+    assert parsed.intent == "GENERAL_HELP"
+
+
+@pytest.mark.asyncio
+async def test_login_auto_connects_phone_and_blocks_self_calling(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    import uuid as _u
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.models.contact import Contact
+    from backend.app.integrations.twilio import TwilioVerifyClient
+    from backend.app.services.communication_service import CommunicationService
+
+    uniq = _u.uuid4().hex[:6]
+    d1 = f"{int(uniq, 16) % 1000000:06d}"
+    user_phone = f"+919744{d1}"
+    user_email = f"autolink.{uniq}@example.com"
+
+    user = User(
+        email=user_email,
+        phone=user_phone,
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Auto Connect",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+        email_verified=True,
+        phone_verified=False,
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    # 1. Phone OTP request works smoothly even when Twilio Verify SID is unconfigured
+    monkeypatch.setattr(TwilioVerifyClient, "is_configured", classmethod(lambda cls: False))
+    monkeypatch.setattr(TwilioVerifyClient, "has_programmable_sms", classmethod(lambda cls: False))
+    captured_codes: list[str] = []
+    orig_create = CommunicationService.create_verification_code
+
+    async def spy_code(*args, **kwargs):
+        c = await orig_create(*args, **kwargs)
+        captured_codes.append(c)
+        return c
+
+    monkeypatch.setattr(CommunicationService, "create_verification_code", spy_code)
+    req_otp = await client.post("/api/v1/auth/otp-login/request", json={"channel": "phone", "identifier": user_phone})
+    assert req_otp.status_code == 200, req_otp.text
+    assert len(captured_codes) == 1
+
+    # 2. Verifying Phone OTP logs in and automatically connects user's personal phone InboundRoute
+    ver_otp = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "phone", "identifier": user_phone, "code": captured_codes[-1]},
+    )
+    assert ver_otp.status_code == 200, ver_otp.text
+    token = ver_otp.json()["access_token"]
+    hdr = {"Authorization": f"Bearer {token}"}
+
+    routes_res = await client.get("/api/v1/assistant/inbound-routes", headers=hdr)
+    assert routes_res.status_code == 200
+    assert any(r["phone_number"] == user_phone and r["is_active"] for r in routes_res.json())
+
+    # 3. Self-call guard prevents dialing own phone number via dial-now
+    self_contact = Contact(
+        user_id=user.id,
+        first_name="Auto",
+        last_name="Self",
+        name="Auto Self",
+        phone=user_phone,
+    )
+    db_session.add(self_contact)
+    await db_session.commit()
+    await db_session.refresh(self_contact)
+
+    dial_self = await client.post(
+        "/api/v1/calls/dial-now",
+        headers=hdr,
+        json={"contact_id": self_contact.id, "language": "en", "consent_confirmed": True},
+    )
+    assert dial_self.status_code == 400
+    assert "own" in dial_self.json()["detail"].lower()
+
+
+
+
+
 
 

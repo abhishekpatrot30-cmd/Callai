@@ -11,6 +11,7 @@ const WORKSPACE_PREFIXES = [
   "/assistant",
   "/calls",
   "/incoming-calls",
+  "/voicemail",
   "/outgoing-calls",
   "/upcoming-calls",
   "/contacts",
@@ -25,7 +26,6 @@ const WORKSPACE_PREFIXES = [
   "/profile",
   "/settings",
   "/voice-settings",
-  "/composer",
 ];
 
 export default function AppShellWrapper({ children }: { children: React.ReactNode }) {

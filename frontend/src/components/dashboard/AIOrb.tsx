@@ -13,14 +13,23 @@ export default function AIOrb({ state }: { state: AIAssistantState }) {
   const isThinking = state === "thinking" || state === "processing";
   const isError = state === "error";
   const isOffline = state === "offline";
+  const isActive = isListening || isSpeaking;
 
   const ringColor = isError
     ? "border-rose-400/50 bg-rose-500/10"
     : isOffline
     ? "border-[#A0A69D]/25 bg-[#191D19]/40"
     : isThinking
-    ? "border-amber-400/45 bg-amber-400/10"
-    : "border-[#B7F34A]/45 bg-[#B7F34A]/10";
+    ? "border-amber-400/50 bg-amber-400/10"
+    : "border-[#B7F34A]/50 bg-[#B7F34A]/10";
+
+  const orbitStroke = isError
+    ? "border-rose-400/40"
+    : isOffline
+    ? "border-zinc-500/25"
+    : isThinking
+    ? "border-amber-300/60"
+    : "border-[#B7F34A]/55";
 
   const coreStyle = isError
     ? "from-rose-500 to-rose-700 text-white"
@@ -33,47 +42,73 @@ export default function AIOrb({ state }: { state: AIAssistantState }) {
   const scaleAnim = reduceMotion
     ? {}
     : isSpeaking
-    ? { scale: [1, 1.09, 0.98, 1.07, 1] }
+    ? { scale: [1, 1.1, 0.97, 1.08, 1] }
     : isListening
-    ? { scale: [1, 1.07, 1] }
+    ? { scale: [1, 1.08, 1] }
     : isThinking
     ? { rotate: [0, 360] }
     : state === "ready"
-    ? { scale: [1, 1.025, 1] }
+    ? { scale: [1, 1.03, 1] }
     : {};
 
   const transition = reduceMotion
     ? undefined
     : isSpeaking
-    ? { duration: 1.4, repeat: Infinity, ease: "easeInOut" as const }
+    ? { duration: 1.35, repeat: Infinity, ease: "easeInOut" as const }
     : isListening
-    ? { duration: 1.6, repeat: Infinity, ease: "easeInOut" as const }
+    ? { duration: 1.5, repeat: Infinity, ease: "easeInOut" as const }
     : isThinking
-    ? { duration: 3.2, repeat: Infinity, ease: "linear" as const }
-    : { duration: 4, repeat: Infinity, ease: "easeInOut" as const };
+    ? { duration: 2.8, repeat: Infinity, ease: "linear" as const }
+    : { duration: 3.8, repeat: Infinity, ease: "easeInOut" as const };
 
   return (
     <div className="relative flex items-center justify-center w-24 h-24 sm:w-28 sm:h-28 shrink-0">
-      {/* Outer soft ring */}
+      {/* Ambient sonar ripple when active or ready */}
+      {!reduceMotion && !isOffline && (
+        <motion.div
+          animate={{
+            scale: isActive ? [0.95, 1.42, 0.95] : [0.96, 1.2, 0.96],
+            opacity: isActive ? [0.45, 0, 0.45] : [0.22, 0, 0.22],
+          }}
+          transition={{ duration: isActive ? 1.7 : 3.4, repeat: Infinity, ease: "easeOut" }}
+          className={`absolute inset-1 rounded-full ${
+            isError ? "bg-rose-500/20" : isThinking ? "bg-amber-400/20" : "bg-[#B7F34A]/20"
+          }`}
+        />
+      )}
+
+      {/* Counter-rotating dashed orbital ring */}
       <motion.div
         animate={
           reduceMotion
             ? undefined
-            : isListening || isSpeaking
-            ? { scale: [1, 1.24, 1], opacity: [0.55, 0.15, 0.55] }
+            : { rotate: isThinking ? [0, -360] : [0, 360] }
+        }
+        transition={{ duration: isActive || isThinking ? 8 : 18, repeat: Infinity, ease: "linear" }}
+        className={`absolute inset-0 rounded-full border border-dashed ${orbitStroke}`}
+      />
+
+      {/* Inner harmonic aura ring */}
+      <motion.div
+        animate={
+          reduceMotion
+            ? undefined
+            : isActive
+            ? { scale: [1, 1.2, 1], opacity: [0.65, 0.2, 0.65] }
             : state === "ready"
-            ? { scale: [1, 1.08, 1], opacity: [0.35, 0.18, 0.35] }
+            ? { scale: [1, 1.08, 1], opacity: [0.4, 0.18, 0.4] }
             : undefined
         }
-        transition={{ duration: isListening || isSpeaking ? 1.8 : 4.2, repeat: Infinity, ease: "easeInOut" }}
-        className={`absolute inset-1 rounded-full border ${ringColor}`}
+        transition={{ duration: isActive ? 1.5 : 3.8, repeat: Infinity, ease: "easeInOut" }}
+        className={`absolute inset-1.5 rounded-full border ${ringColor}`}
       />
 
       {/* Core Orb */}
       <motion.div
+        whileHover={reduceMotion ? undefined : { scale: 1.06 }}
         animate={scaleAnim}
         transition={transition}
-        className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-br ${coreStyle} shadow-[0_0_28px_-6px_rgba(183,243,74,0.45)] flex items-center justify-center`}
+        className={`relative w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-br ${coreStyle} shadow-[0_0_30px_-5px_rgba(183,243,74,0.5)] flex items-center justify-center ring-2 ring-white/25 dark:ring-black/20`}
       >
         {isListening ? (
           <Mic className="w-7 h-7" />

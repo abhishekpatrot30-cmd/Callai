@@ -16,33 +16,25 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import {
+  ASSISTANT_LANGUAGE_OPTIONS,
+  detectClientLanguage,
+  getSpeechLocale,
+  normalizeLanguageCode,
+  type AssistantLanguageOption,
+} from "@/lib/languages";
 import { acquireMicrophoneStream, useMicrophonePermission } from "@/lib/use-microphone-permission";
 import AIOrb from "./AIOrb";
 import AIStatusIndicator, { type AIAssistantState } from "./AIStatusIndicator";
 import VoiceWaveform from "./VoiceWaveform";
 
-export type SupportedLangOption =
-  | "auto"
-  | "en"
-  | "kn"
-  | "hi"
-  | "ta"
-  | "te"
-  | "ml"
-  | "mr"
-  | "bn";
+export type SupportedLangOption = AssistantLanguageOption;
 
-const LANGUAGE_OPTIONS: { code: SupportedLangOption; label: string; speechLang: string }[] = [
-  { code: "auto", label: "Auto Detect", speechLang: "en-IN" },
-  { code: "en", label: "English", speechLang: "en-IN" },
-  { code: "kn", label: "Kannada (ಕನ್ನಡ)", speechLang: "kn-IN" },
-  { code: "hi", label: "Hindi (हिंदी)", speechLang: "hi-IN" },
-  { code: "ta", label: "Tamil (தமிழ்)", speechLang: "ta-IN" },
-  { code: "te", label: "Telugu (తెలుగు)", speechLang: "te-IN" },
-  { code: "ml", label: "Malayalam (മലയാളം)", speechLang: "ml-IN" },
-  { code: "mr", label: "Marathi (मराठी)", speechLang: "mr-IN" },
-  { code: "bn", label: "Bengali (বাংলা)", speechLang: "bn-IN" },
-];
+const LANGUAGE_OPTIONS = ASSISTANT_LANGUAGE_OPTIONS.map((l) => ({
+  code: l.code,
+  label: l.label,
+  speechLang: l.speechLocale,
+}));
 
 interface AssistantControlCardProps {
   assistantName: string;
@@ -76,19 +68,14 @@ export default function AssistantControlCard({
   liveSessionMuted,
   onToggleEndLiveCall,
 }: AssistantControlCardProps) {
-  const initialLang: SupportedLangOption =
-    defaultLanguage === "hi" || defaultLanguage === "kn" || defaultLanguage === "en"
-      ? defaultLanguage
-      : "en";
-
-  const [selectedLang, setSelectedLang] = useState<SupportedLangOption>(initialLang);
+  const [selectedLang, setSelectedLang] = useState<SupportedLangOption>("auto");
   const [hasCustomLang, setHasCustomLang] = useState(false);
 
   useEffect(() => {
     if (!hasCustomLang) {
-      setSelectedLang(initialLang);
+      setSelectedLang("auto");
     }
-  }, [initialLang, hasCustomLang]);
+  }, [defaultLanguage, hasCustomLang]);
   const [prompt, setPrompt] = useState("");
   const [replyText, setReplyText] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -105,27 +92,19 @@ export default function AssistantControlCard({
     clearMicError,
   } = useMicrophonePermission();
 
-  const resolveBackendLanguage = (lang: SupportedLangOption): "en" | "hi" | "kn" => {
-    if (lang === "hi" || lang === "kn" || lang === "en") return lang;
-    return "en";
+  const resolveBackendLanguage = (lang: SupportedLangOption): AssistantLanguageOption => {
+    return lang;
   };
 
-  const preparePromptForLanguage = (rawText: string, lang: SupportedLangOption): string => {
-    if (lang === "en" || lang === "hi" || lang === "kn") return rawText;
-    if (lang === "auto") return rawText;
-    const found = LANGUAGE_OPTIONS.find((o) => o.code === lang);
-    return `[Respond concisely in ${found?.label || lang}]: ${rawText}`;
-  };
-
-  const speakReply = (text: string, lang: SupportedLangOption) => {
+  const speakReply = (text: string, lang: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window) || liveSessionMuted) {
       onStateChange(aiOnline ? "ready" : "offline");
       return;
     }
     window.speechSynthesis.cancel();
     const utt = new SpeechSynthesisUtterance(text);
-    const meta = LANGUAGE_OPTIONS.find((l) => l.code === lang);
-    utt.lang = meta?.speechLang || "en-IN";
+    const resolved = lang === "auto" ? detectClientLanguage(text, normalizeLanguageCode(defaultLanguage)) : lang;
+    utt.lang = getSpeechLocale(resolved);
     onStateChange("speaking");
     utt.onend = () => onStateChange(aiOnline ? "ready" : "offline");
     utt.onerror = () => onStateChange(aiOnline ? "ready" : "offline");
@@ -141,13 +120,14 @@ export default function AssistantControlCard({
 
     try {
       const res = await api.sendAssistantCommand({
-        message: preparePromptForLanguage(clean, selectedLang),
+        message: clean,
         conversation_id: conversationId,
         language: resolveBackendLanguage(selectedLang),
         timezone,
       });
       setConversationId(res.conversation_id);
       const reply = res.assistant_message?.content || "";
+      const replyLang = res.assistant_message?.language || resolveBackendLanguage(selectedLang);
       setReplyText(reply);
       if (!rawMessage) setPrompt("");
       if (onVoiceSessionStateChange && liveSessionActive) {
@@ -159,7 +139,7 @@ export default function AssistantControlCard({
         });
       }
       if (speakOut && reply) {
-        speakReply(reply, selectedLang);
+        speakReply(reply, replyLang);
       } else {
         onStateChange(aiOnline ? "ready" : "offline");
       }
@@ -449,6 +429,31 @@ export default function AssistantControlCard({
           <span>{isSending ? "Thinking..." : "Send"}</span>
         </button>
       </form>
+
+      {/* Quick Interactive Action Prompts */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { label: "Call my contact now", cmd: "Call from my contacts" },
+          { label: "Upcoming calls", cmd: "Show my upcoming calls" },
+          { label: "Recent calls", cmd: "Show my call history" },
+          { label: "List contacts", cmd: "Show my contacts" },
+        ].map((chip) => (
+          <motion.button
+            key={chip.label}
+            type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.97 }}
+            disabled={isSending}
+            onClick={() => {
+              setPrompt(chip.cmd);
+              sendTextCommand(chip.cmd);
+            }}
+            className="px-3 py-1.5 rounded-full text-[11px] font-semibold bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] text-[#566156] dark:text-[#A0A69D] hover:border-[#B7F34A] hover:text-[#172017] dark:hover:text-[#F5F7F2] transition-colors disabled:opacity-50"
+          >
+            {chip.label}
+          </motion.button>
+        ))}
+      </div>
 
       {(micError || errorText) && (
         <div

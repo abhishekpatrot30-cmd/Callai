@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from backend.app.core.config import settings
+from backend.app.core.languages import SUPPORTED_LANGUAGES_SET, normalize_language_code
 from backend.app.services.intent_service import detect_input_language
 
 
@@ -63,7 +64,7 @@ class SpeechService:
                 async with httpx.AsyncClient(timeout=25.0) as client:
                     files = {"file": (filename or "voice.wav", audio_bytes, "audio/wav")}
                     data: Dict[str, str] = {"model": "whisper-1"}
-                    if hint_language in ("en", "hi", "kn"):
+                    if hint_language in SUPPORTED_LANGUAGES_SET:
                         data["language"] = hint_language
                     resp = await client.post(
                         "https://api.openai.com/v1/audio/transcriptions",
@@ -93,7 +94,7 @@ class SpeechService:
 
         return {
             "transcript": "",
-            "language": hint_language if hint_language in ("en", "hi", "kn") else "en",
+            "language": normalize_language_code(hint_language),
             "provider": "offline_unconfigured",
         }
 

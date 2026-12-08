@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
+import { selectIncomingCallAlert } from "@/lib/incoming-alert";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import WelcomeSection from "@/components/dashboard/WelcomeSection";
 import AssistantControlCard from "@/components/dashboard/AssistantControlCard";
@@ -13,7 +14,9 @@ import LiveCallCard from "@/components/dashboard/LiveCallCard";
 import QuickRuleCard, { type RulePreset } from "@/components/dashboard/QuickRuleCard";
 import RecentCalls from "@/components/dashboard/RecentCalls";
 import PhoneConnectionCard from "@/components/dashboard/PhoneConnectionCard";
+import QuickContactsCard from "@/components/dashboard/QuickContactsCard";
 import QuickAddContactModal from "@/components/QuickAddContactModal";
+import type { ContactFormData } from "@/components/ContactFormModal";
 import CallDetailModal from "@/components/CallDetailModal";
 import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
 import type {
@@ -43,12 +46,18 @@ export default function DashboardPage() {
   const [aiOnline, setAiOnline] = useState(false);
   const [activeProviderLabel, setActiveProviderLabel] = useState<string | undefined>(undefined);
   const [telephonyProvider, setTelephonyProvider] = useState("mock");
+  const [telephonyFromNumber, setTelephonyFromNumber] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<any[]>([]);
 
   // Interactive UI States
   const [aiState, setAiState] = useState<AIAssistantState>("idle");
   const [isUpdatingAvailability, setIsUpdatingAvailability] = useState(false);
+  const [isLinkingLine, setIsLinkingLine] = useState(false);
+  const [phoneSetupSignal, setPhoneSetupSignal] = useState(0);
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+  const [contactPrefill, setContactPrefill] = useState<ContactFormData | null>(null);
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+  const [dismissedIncomingIds, setDismissedIncomingIds] = useState<number[]>([]);
 
   const [liveSession, setLiveSession] = useState<{
     active: boolean;
@@ -77,6 +86,7 @@ export default function DashboardPage() {
           memRes,
           notifRes,
           aiCapRes,
+          contactsRes,
           healthRes,
         ] = await Promise.all([
           api.listCallHistory({ limit: 30 }).catch(() => []),
@@ -87,6 +97,7 @@ export default function DashboardPage() {
           api.listAssistantMemories().catch(() => []),
           api.listNotifications({ limit: 15 }).catch(() => ({ items: [], unread_count: 0, total: 0 })),
           api.getAiCapabilities().catch(() => null),
+          api.listContacts(undefined, 0, 100).catch(() => []),
           fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
 
@@ -94,13 +105,25 @@ export default function DashboardPage() {
         setVoicemails(Array.isArray(vmRes) ? vmRes : []);
         setAnalyticsTrend(analyticsRes?.activity_trend || []);
         setPreferences(prefRes);
-        setInboundRoutes(Array.isArray(routesRes) ? routesRes : []);
+        const resolvedRoutes = Array.isArray(routesRes) ? routesRes : [];
+        setInboundRoutes(resolvedRoutes);
+        if (resolvedRoutes.length === 0 && user?.phone && user?.phone_verified) {
+          api.quickLinkInboundRoute().then((linked) => {
+            if (linked?.id) {
+              setInboundRoutes([linked]);
+            }
+          }).catch(() => undefined);
+        }
         setMemories(Array.isArray(memRes) ? memRes : []);
         setNotifications(notifRes?.items || []);
         setUnreadNotifications(notifRes?.unread_count || 0);
+        setContacts(Array.isArray(contactsRes) ? contactsRes : []);
 
         if (healthRes?.telephony_provider) {
           setTelephonyProvider(healthRes.telephony_provider);
+        }
+        if (healthRes?.telephony_from_number) {
+          setTelephonyFromNumber(healthRes.telephony_from_number);
         }
 
         const providers = aiCapRes?.providers || [];
@@ -129,7 +152,7 @@ export default function DashboardPage() {
         setIsRefreshing(false);
       }
     },
-    [router]
+    [router, user?.phone, user?.phone_verified]
   );
 
   useEffect(() => {
@@ -145,6 +168,24 @@ export default function DashboardPage() {
       loadDashboardData();
     }
   }, [user, authLoading, router, loadDashboardData]);
+
+  // Real-time automatic incoming call detection (polls every 3s while tab is visible)
+  useEffect(() => {
+    if (!user || !user.onboarding_completed) return;
+    const pollIncoming = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const latest = await api.listCallHistory({ limit: 10 });
+        if (Array.isArray(latest)) {
+          setCallHistory((prev) => (latest.length > 0 ? latest : prev));
+        }
+      } catch {
+        // Non-fatal background sync
+      }
+    };
+    const timer = setInterval(pollIncoming, 3000);
+    return () => clearInterval(timer);
+  }, [user]);
 
   const primaryRoute = useMemo(() => {
     return inboundRoutes.find((r) => r.is_active) || inboundRoutes[0] || null;
@@ -184,9 +225,17 @@ export default function DashboardPage() {
 
   const activeBackendCall = useMemo(() => {
     return (
-      callHistory.find((c) => String(c.status || "").toUpperCase() === "IN_PROGRESS") || null
+      callHistory.find((c) => {
+        const st = String(c.status || "").toUpperCase();
+        return st === "IN_PROGRESS" || st === "INITIATING" || st === "RINGING";
+      }) || null
     );
   }, [callHistory]);
+
+  const incomingCallAlert = useMemo(
+    () => selectIncomingCallAlert(callHistory, dismissedIncomingIds),
+    [callHistory, dismissedIncomingIds]
+  );
 
   const handleChangeAvailability = async (
     mode: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY" | "PAUSED"
@@ -253,6 +302,23 @@ export default function DashboardPage() {
     }
   };
 
+  const handleQuickLinkLine = async () => {
+    setIsLinkingLine(true);
+    setLoadError(null);
+    try {
+      const route = await api.quickLinkInboundRoute();
+      setInboundRoutes((prev) => {
+        const others = prev.filter((r) => r.id !== route.id);
+        return [route, ...others];
+      });
+    } catch (err: any) {
+      setLoadError(err?.message || "Could not link inbound line automatically. Please complete Phone Setup below.");
+      setPhoneSetupSignal((n) => n + 1);
+    } finally {
+      setIsLinkingLine(false);
+    }
+  };
+
   const handleSaveRoute = async (payload: {
     routeId?: string;
     phoneNumber: string;
@@ -285,29 +351,9 @@ export default function DashboardPage() {
   };
 
   const handleEndLiveSession = async () => {
-    const durationSec = liveSession.startedAt
-      ? Math.max(1, Math.round((Date.now() - liveSession.startedAt) / 1000))
-      : 5;
-
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-
-    if (liveSession.lastTranscript.trim()) {
-      try {
-        await api.completeLiveCall({
-          recipient_phone: user?.phone || "+918000000000",
-          language: (user?.preferred_language as "en" | "hi" | "kn") || "en",
-          status: "COMPLETED",
-          duration_seconds: durationSec,
-          transcript: liveSession.lastTranscript,
-        });
-        await loadDashboardData(false);
-      } catch {
-        // Non-fatal if user ended an empty session
-      }
-    }
-
     setLiveSession({ active: false, muted: false, startedAt: null, lastTranscript: "" });
     setAiState(aiOnline ? "ready" : "offline");
   };
@@ -352,6 +398,10 @@ export default function DashboardPage() {
       onMarkNotificationRead={handleMarkNotificationRead}
       onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
       onSelectCallDetail={(id) => setSelectedCallId(id)}
+      incomingCallAlert={incomingCallAlert}
+      onDismissIncomingAlert={(id) =>
+        setDismissedIncomingIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      }
       user={user}
       onLogout={logout}
     >
@@ -374,13 +424,24 @@ export default function DashboardPage() {
       {/* A. Welcome Section */}
       <WelcomeSection
         userName={user?.full_name}
+        userPhone={user?.phone}
+        phoneVerified={Boolean(user?.phone_verified)}
         primaryRoute={primaryRoute}
         aiOnline={aiOnline}
         isUpdatingAvailability={isUpdatingAvailability}
+        isLinkingLine={isLinkingLine}
+        onQuickLinkLine={handleQuickLinkLine}
+        onOpenPhoneSetup={() => {
+          setPhoneSetupSignal((n) => n + 1);
+          document.getElementById("phone-connection")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }}
         onChangeAvailability={handleChangeAvailability}
         onRefresh={() => loadDashboardData(true)}
         isRefreshing={isRefreshing}
-        onQuickAddContact={() => setIsAddContactOpen(true)}
+        onQuickAddContact={() => {
+          setContactPrefill(null);
+          setIsAddContactOpen(true);
+        }}
       />
 
       {/* B. Featured AI Assistant Card */}
@@ -449,11 +510,37 @@ export default function DashboardPage() {
           phoneVerified={Boolean(user?.phone_verified)}
           primaryRoute={primaryRoute}
           telephonyProvider={telephonyProvider}
+          telephonyFromNumber={telephonyFromNumber}
+          openSignal={phoneSetupSignal}
+          onQuickLinkLine={handleQuickLinkLine}
           onSaveRoute={handleSaveRoute}
         />
       </div>
 
-      {/* E. Quick Call Rules */}
+      {/* E. Contacts & Email-Linked Numbers */}
+      <QuickContactsCard
+        contacts={contacts}
+        userEmail={user?.email}
+        userPhone={user?.phone}
+        isLoading={isLoading}
+        onAddContact={(prefill) => {
+          if (prefill?.email || prefill?.name) {
+            const parts = (prefill.name || "").trim().split(/\s+/);
+            setContactPrefill({
+              phone: "",
+              email: prefill.email || "",
+              first_name: parts[0] || "",
+              last_name: parts.slice(1).join(" ") || "",
+            });
+          } else {
+            setContactPrefill(null);
+          }
+          setIsAddContactOpen(true);
+        }}
+        onRefreshContacts={() => loadDashboardData(false)}
+      />
+
+      {/* F. Quick Call Rules */}
       <QuickRuleCard
         memories={memories}
         onToggleRule={handleToggleRule}
@@ -470,8 +557,12 @@ export default function DashboardPage() {
 
       <QuickAddContactModal
         isOpen={isAddContactOpen}
-        onClose={() => setIsAddContactOpen(false)}
+        onClose={() => {
+          setIsAddContactOpen(false);
+          setContactPrefill(null);
+        }}
         onContactAdded={() => loadDashboardData(false)}
+        initialData={contactPrefill}
       />
 
       <CallDetailModal

@@ -1,18 +1,30 @@
 import logging
 from typing import AsyncGenerator, List, Tuple
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+_is_sqlite_url = "sqlite" in settings.DATABASE_URL
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
     future=True,
-    connect_args={"check_same_thread": False} if "sqlite" in settings.DATABASE_URL else {}
+    connect_args={"check_same_thread": False, "timeout": 15} if _is_sqlite_url else {},
 )
+
+if _is_sqlite_url:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _configure_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA cache_size=-16000")
+        cursor.close()
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -84,6 +96,7 @@ async def init_db() -> None:
                 ("city", "VARCHAR(100)", "VARCHAR(100)"),
                 ("zip_code", "VARCHAR(20)", "VARCHAR(20)"),
                 ("private_contact", "BOOLEAN DEFAULT 0", "BOOLEAN DEFAULT FALSE"),
+                ("inbound_handling", "VARCHAR(32) DEFAULT 'default'", "VARCHAR(32) DEFAULT 'default'"),
             ],
         )
 

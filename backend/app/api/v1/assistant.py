@@ -8,7 +8,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.deps import get_current_user
+from backend.app.core.config import settings
 from backend.app.core.database import get_db
+from backend.app.core.languages import SUPPORTED_LANGUAGES_SET, detect_language_from_text, normalize_language_code
 from backend.app.models.assistant import Conversation, ConversationMessage
 from backend.app.models.audio import AudioAsset
 from backend.app.models.automation import Automation
@@ -86,7 +88,14 @@ async def process_assistant_command(
 ):
     pref = await get_or_create_user_preference(db, current_user)
     tz = payload.timezone or pref.timezone or current_user.timezone or "Asia/Kolkata"
-    lang = payload.language or pref.preferred_language or current_user.preferred_language or "en"
+    req_lang = (payload.language or "").strip().lower()
+    fallback_lang = normalize_language_code(pref.preferred_language or current_user.preferred_language or "en")
+    if req_lang == "auto":
+        lang = detect_language_from_text(payload.message, fallback="en")
+    elif not req_lang:
+        lang = detect_language_from_text(payload.message, fallback=fallback_lang)
+    else:
+        lang = detect_language_from_text(payload.message, fallback=normalize_language_code(req_lang, fallback_lang))
 
     from backend.app.services.billing_service import check_entitlement, record_usage
     est_tokens = float(max(20, len(payload.message) // 3))
@@ -122,7 +131,14 @@ async def stream_assistant_command(
 
     pref = await get_or_create_user_preference(db, current_user)
     tz = payload.timezone or pref.timezone or current_user.timezone or "Asia/Kolkata"
-    lang = payload.language or pref.preferred_language or current_user.preferred_language or "en"
+    req_lang = (payload.language or "").strip().lower()
+    fallback_lang = normalize_language_code(pref.preferred_language or current_user.preferred_language or "en")
+    if req_lang == "auto":
+        lang = detect_language_from_text(payload.message or "", fallback="en")
+    elif not req_lang:
+        lang = detect_language_from_text(payload.message or "", fallback=fallback_lang)
+    else:
+        lang = detect_language_from_text(payload.message or "", fallback=normalize_language_code(req_lang, fallback_lang))
 
     clean_msg = (payload.message or "").strip()
     if not clean_msg:
@@ -325,7 +341,12 @@ async def process_voice_command(
     """
     pref = await get_or_create_user_preference(db, current_user)
     tz = pref.timezone or current_user.timezone or "Asia/Kolkata"
-    hint_lang = language if language in ("en", "hi", "kn") else (pref.preferred_language or "en")
+    req_lang = (language or "").strip().lower()
+    fallback_lang = normalize_language_code(pref.preferred_language or "en")
+    if req_lang == "auto" or not req_lang:
+        hint_lang = detect_language_from_text(transcript_hint or "", fallback=fallback_lang)
+    else:
+        hint_lang = normalize_language_code(req_lang, fallback_lang)
 
     audio_bytes = b""
     filename = "voice.wav"
@@ -611,6 +632,96 @@ async def list_message_dispatches(
     return res.scalars().all()
 
 
+@router.post("/inbound-routes/quick-link", response_model=InboundRouteResponse)
+async def quick_link_inbound_route(
+    payload: Optional[dict] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Quickly links an active inbound AI line for the authenticated user using either:
+    - a provided phone_number,
+    - the user's verified SIM phone number, or
+    - the server's configured Twilio number (when available and unclaimed).
+    Never marks an unverified number as connected without verification or explicit setup.
+    """
+    existing_user_route = (
+        await db.execute(
+            select(InboundRoute)
+            .where(InboundRoute.user_id == current_user.id)
+            .order_by(InboundRoute.created_at.desc())
+        )
+    ).scalars().first()
+    if existing_user_route:
+        if not existing_user_route.is_active:
+            existing_user_route.is_active = True
+            await db.commit()
+            await db.refresh(existing_user_route)
+        return existing_user_route
+
+    body = payload or {}
+    requested_num = str(body.get("phone_number") or "").strip()
+    server_from = (settings.TELEPHONY_FROM_NUMBER or "").strip()
+    if server_from == "+918000000000":
+        server_from = ""
+
+    candidate_num = ""
+    if requested_num:
+        candidate_num = requested_num
+    elif current_user.phone and bool(current_user.phone_verified):
+        candidate_num = current_user.phone
+    elif server_from:
+        candidate_num = server_from
+
+    if not candidate_num:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verify your mobile number or enter your Twilio phone number to link an inbound line.",
+        )
+
+    try:
+        norm_phone = normalize_phone_number(candidate_num)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    taken = (await db.execute(select(InboundRoute).where(InboundRoute.phone_number == norm_phone))).scalars().first()
+    if taken and taken.user_id != current_user.id:
+        if server_from and norm_phone != server_from:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This inbound phone number is already registered.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verify your personal phone number or enter a dedicated Twilio DID in Phone Setup.",
+        )
+
+    norm_handoff = None
+    if current_user.phone and bool(current_user.phone_verified):
+        try:
+            norm_handoff = normalize_phone_number(current_user.phone)
+        except ValueError:
+            norm_handoff = None
+
+    lang = normalize_language_code(current_user.preferred_language)
+    route = InboundRoute(
+        user_id=current_user.id,
+        phone_number=norm_phone,
+        language=lang,
+        handoff_phone_number=norm_handoff,
+        answer_mode="AI_AFTER_RING",
+        ring_timeout_seconds=15,
+        voicemail_enabled=True,
+        enable_recording=False,
+        ai_disclosure_enabled=True,
+        is_active=True,
+    )
+    db.add(route)
+    await db.commit()
+    await db.refresh(route)
+    return route
+
+
 @router.get("/ai/capabilities")
 async def get_ai_capabilities_status(
     current_user: User = Depends(get_current_user),
@@ -635,9 +746,7 @@ async def run_all_ai_providers(
 
     body = payload or {}
     prompt = str(body.get("prompt") or "Hi! Briefly introduce yourself in one friendly sentence as CallMate AI.").strip()
-    language = str(body.get("language") or current_user.preferred_language or "en").strip().lower()
-    if language not in ("en", "hi", "kn"):
-        language = "en"
+    language = normalize_language_code(str(body.get("language") or current_user.preferred_language or "en"))
     return await VoiceOrchestratorService.run_all_provider_checks(
         test_prompt=prompt,
         language=language,

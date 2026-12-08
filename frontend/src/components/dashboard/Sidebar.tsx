@@ -11,7 +11,6 @@ import {
   ShieldAlert,
   Users,
   History,
-  Sparkles,
   Bell,
   Settings,
   PanelLeftClose,
@@ -19,6 +18,7 @@ import {
   LogOut,
   X,
   PhoneIncoming,
+  Voicemail,
   Calendar,
   Zap,
   Mic,
@@ -68,14 +68,14 @@ export default function Sidebar({
     { id: "call-rules", label: "Call Rules", href: "/dashboard#quick-call-rules", icon: ShieldAlert },
     { id: "contacts", label: "Contacts", href: "/contacts", icon: Users },
     { id: "history", label: "Call History", href: "/history", icon: History },
-    { id: "ai-training", label: "AI Training", href: "/voice-settings", icon: Sparkles },
     { id: "notifications", label: "Notifications", href: "/notifications", icon: Bell, badge: unreadCount },
     { id: "settings", label: "Settings", href: "/settings", icon: Settings },
   ];
 
   const workspaceTools: SidebarNavItem[] = [
-    { id: "incoming-calls", label: "Incoming & Voicemail", href: "/incoming-calls", icon: PhoneIncoming },
-    { id: "schedules", label: "Schedules", href: "/schedules", icon: Calendar },
+    { id: "incoming-calls", label: "Incoming Calls", href: "/incoming-calls", icon: PhoneIncoming },
+    { id: "voicemail", label: "Voicemail", href: "/voicemail", icon: Voicemail },
+    { id: "schedules", label: "Schedule Call", href: "/schedules", icon: Calendar },
     { id: "automations", label: "Automations", href: "/automations", icon: Zap },
     { id: "voices", label: "Voice Studio", href: "/voices", icon: Mic },
     { id: "billing", label: "Usage & Billing", href: "/billing", icon: CreditCard },

@@ -4,6 +4,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from backend.app.core.languages import (
+    LANGUAGE_METADATA,
+    SUPPORTED_LANGUAGES_SET,
+    detect_language_from_text,
+    extract_requested_target_language,
+    normalize_language_code,
+)
 from backend.app.services.ai_service import AIService
 from backend.app.services.automation_service import get_tzinfo
 
@@ -40,22 +47,11 @@ class ParsedIntent:
 
 
 def detect_input_language(text: str, default_lang: str = "en") -> str:
-    if KANNADA_RE.search(text):
-        return "kn"
-    if DEVANAGARI_RE.search(text):
-        return "hi"
-    return default_lang if default_lang in ("en", "hi", "kn") else "en"
+    return detect_language_from_text(text, fallback=default_lang)
 
 
 def _extract_target_language(text: str, fallback_lang: str) -> str:
-    lower = text.lower()
-    if any(k in lower for k in ("in kannada", "kannada", "ಕನ್ನಡ")):
-        return "kn"
-    if any(k in lower for k in ("in hindi", "hindi", "हिंदी", "हिन्दी")):
-        return "hi"
-    if any(k in lower for k in ("in english", "english", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್")):
-        return "en"
-    return fallback_lang if fallback_lang in ("en", "hi", "kn") else "en"
+    return extract_requested_target_language(text, fallback=fallback_lang)
 
 
 def _extract_time_parts(text: str) -> tuple[Optional[int], Optional[int]]:
@@ -132,6 +128,56 @@ def _resolve_scheduled_datetime(
     return candidate_local.astimezone(timezone.utc), hour, minute or 0
 
 
+_GENERIC_CONTACT_PATTERNS = (
+    r"\b(?:any\s*one|anyone|anybody|someone|somebody|a\s+contact|my\s+contact|the\s+contact|recipient)\b",
+    r"\b(?:from|in)\s+(?:my\s+)?contact(?:\s+details|\s+list|s)?\b",
+)
+
+
+def _has_future_schedule_hint(text: str) -> bool:
+    lower = (text or "").lower()
+    if re.search(r"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|([01]?\d|2[0-3]):[0-5]\d)\b", lower):
+        return True
+    if re.search(r"(\d{1,2})\s*(?:बजे|ಗಂಟೆ|ಗಂಟೆಗೆ)", text):
+        return True
+    if any(
+        w in lower
+        for w in (
+            "tomorrow",
+            "day after tomorrow",
+            "next week",
+            "later today",
+            "schedule a call",
+            "schedule call",
+            "कल",
+            "परसों",
+            "ನಾಳೆ",
+            "ನಾಡಿದ್ದು",
+            "நாளை",
+            "రేపు",
+            "നാളെ",
+            "उद्या",
+        )
+    ):
+        return True
+    return False
+
+
+def _is_generic_contact_call(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    lower = raw.lower()
+    if any(re.search(pat, lower) for pat in _GENERIC_CONTACT_PATTERNS):
+        return True
+    stripped = re.sub(
+        r"\b(?:please|can|you|ask|tell|ai|assistant|to|make|a|place|dial|call|ring|phone|from|in|of|any|one|anyone|someone|my|contact|contacts|detail|details|him|her|them|automatically|now|right|immediately)\b",
+        " ",
+        lower,
+    )
+    return not re.sub(r"[\s,.!?]+", "", stripped)
+
+
 def _extract_contact_query(text: str) -> Optional[str]:
     # Direct phone number mention (e.g. "Call +919876543210 tomorrow")
     phone_m = re.search(r"(\+?\d[\d\s\-]{7,16}\d)", text)
@@ -140,23 +186,36 @@ def _extract_contact_query(text: str) -> Optional[str]:
         if len(re.sub(r"\D", "", digits)) >= 7:
             return digits
 
-    # English: "call Rahul tomorrow...", "email Rahul...", "sms Meera...", "find Rahul"
+    cleaned = re.sub(
+        r"\b(?:from\s+(?:my\s+)?contacts?(?:\s+details|\s+list)?|in\s+(?:my\s+)?contacts?(?:\s+details|\s+list)?)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # English + multilingual call/contact patterns
     patterns = [
         r"(?:call|dial|phone|remind|ring|find|search(?:\s+contact)?|email|mail|sms|text)\s+(?:to\s+)?([A-Za-z][A-Za-z0-9_.\-]{1,40}(?:\s+[A-Za-z][A-Za-z0-9_.\-]{1,30})?)",
-        r"([\u0900-\u097F]{2,30})\s+को\s+(?:कल|आज|कॉल)",
-        r"([\u0C80-\u0CFF]{2,30})\s+(?:ಅವರಿಗೆ|ಗೆ)\s+(?:ಕರೆ|ಜ್ಞಾಪನೆ)",
+        r"([\u0900-\u097F]{2,30})\s+(?:को|ला)\s+(?:कल|आज|अभी|कॉल|फोन)",
+        r"([\u0C80-\u0CFF]{2,30})\s+(?:ಅವರಿಗೆ|ಗೆ)\s+(?:ಕರೆ|ಜ್ಞಾಪನೆ|ಫೋನ್)",
+        r"([\u0B80-\u0BFF]{2,30})\s+(?:க்கு|உக்கு|க்கு\s+)?(?:கால்|அழை|போன்)",
+        r"([\u0C00-\u0C7F]{2,30})\s+(?:కి|కు|గారికి)\s+(?:కాల్|ఫోన్)",
+        r"([\u0D00-\u0D7F]{2,30})\s+(?:നെ|യിനെ|ക്ക്)\s+(?:വിളിക്ക|കോൾ)",
     ]
     stop_words = {
         "me", "my", "tomorrow", "today", "weekly", "daily", "monthly", "a", "an", "the",
-        "customer", "reminder", "contact", "contacts", "upcoming", "calls", "call", "please",
+        "customer", "reminder", "contact", "contacts", "detail", "details", "directory",
+        "upcoming", "calls", "call", "please", "now", "immediately", "right", "asap",
         "in", "at", "on", "for", "about", "with", "regarding", "saying", "asking", "to",
-        "message", "email", "sms", "kannada", "hindi", "english", "all", "list", "show",
+        "from", "of", "any", "anyone", "anybody", "someone", "somebody", "one", "him",
+        "her", "them", "automatically", "ai", "assistant", "recipient", "saved",
+        "message", "email", "sms", "kannada", "hindi", "english", "tamil", "telugu",
+        "malayalam", "marathi", "all", "list", "show",
     }
     for idx, pat in enumerate(patterns):
-        m = re.search(pat, text, flags=re.IGNORECASE if idx == 0 else 0)
+        m = re.search(pat, cleaned, flags=re.IGNORECASE if idx == 0 else 0)
         if m:
             candidate = m.group(1).strip()
-            # Trim trailing stop words from multi-word capture (e.g. "Rahul tomorrow" -> "Rahul")
             words = [w for w in candidate.split() if w.lower() not in stop_words]
             if words:
                 return " ".join(words[:2])
@@ -167,7 +226,12 @@ def _extract_topic(text: str) -> Optional[str]:
     m = re.search(r"(?:regarding|about|for|topic[:\s]+)\s+(.+)$", text, flags=re.IGNORECASE)
     if m:
         topic = m.group(1).strip()
-        topic = re.sub(r"\s+(?:in\s+(?:kannada|hindi|english))$", "", topic, flags=re.IGNORECASE).strip()
+        topic = re.sub(
+            r"\s+(?:in\s+(?:kannada|hindi|english|tamil|telugu|malayalam|marathi))$",
+            "",
+            topic,
+            flags=re.IGNORECASE,
+        ).strip()
         return topic[:200] if topic else None
     return None
 
@@ -300,12 +364,10 @@ class IntentService:
             )
         ):
             pref_updates: Dict[str, Any] = {}
-            if any(w in lower for w in ("kannada", "ಕನ್ನಡ")):
-                pref_updates["preferred_language"] = "kn"
-            elif any(w in lower for w in ("hindi", "हिंदी", "हिन्दी")):
-                pref_updates["preferred_language"] = "hi"
-            elif any(w in lower for w in ("english", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್")):
-                pref_updates["preferred_language"] = "en"
+            for code, meta in LANGUAGE_METADATA.items():
+                if meta["name"].lower() in lower or meta["native_name"] in text:
+                    pref_updates["preferred_language"] = code
+                    break
 
             name_m = re.search(r"assistant\s+name\s+to\s+([A-Za-z0-9 _\-]{2,40})|rename\s+assistant\s+to\s+([A-Za-z0-9 _\-]{2,40})", text, flags=re.IGNORECASE)
             if name_m:
@@ -371,6 +433,14 @@ class IntentService:
             and not starts_as_action
             and (
                 text.endswith("?")
+                or any(
+                    kw in lower
+                    for kw in (
+                        "vanakkam", "eppadi", "namaskaram", "ela unnaru", "sukhamano",
+                        "kasa ahes", "kashi ahes", "tumhi kase", "kaise ho", "hegiddira", "namaskara",
+                    )
+                )
+                or any(marker in text for marker in ("नमस्ते", "ಹಲೋ", "ನಮಸ್ಕಾರ", "வணக்கம்", "నమస్కారం", "നമസ്കാരം", "नमस्कार"))
                 or bool(
                     re.match(
                         r"^(?:hi|hello|hey|namaste|good\s+(?:morning|afternoon|evening)|what|who|why|how|where|when|explain|tell\s+me|can\s+you\s+(?:explain|tell|help|chat|talk)|do\s+you|are\s+you)\b",
@@ -463,19 +533,39 @@ class IntentService:
 
         if any(
             kw in lower
-            for kw in ("call ", "dial ", "schedule ", "कॉल करें", "कॉल ", "ಕರೆ ಮಾಡಿ", "ಕರೆ ")
-        ) or lower.startswith("call "):
-            scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+            for kw in (
+                "call ", "dial ", "schedule ", "make a call", "place a call", "ring ",
+                "कॉल करें", "कॉल कर", "कॉल ", "फोन कर",
+                "ಕರೆ ಮಾಡಿ", "ಕರೆ ", "ಫೋನ್ ಮಾಡ",
+                "கால்", "அழை", "போன்",
+                "కాల్", "ఫోన్ చేయ",
+                "വിളിക്ക", "കോൾ",
+                "कॉल कर", "फोन कर",
+            )
+        ) or lower.startswith("call"):
+            is_immediate = not _has_future_schedule_hint(text)
+            if is_immediate:
+                scheduled_utc = datetime.now(timezone.utc)
+                local_dt = scheduled_utc.astimezone(get_tzinfo(timezone_name or "Asia/Kolkata"))
+                hour, minute = local_dt.hour, local_dt.minute
+            else:
+                scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+            contact_q = _extract_contact_query(text)
+            generic_call = _is_generic_contact_call(text) and not contact_q
             return ParsedIntent(
                 intent="SCHEDULE_CALL",
                 language=detected_lang,
                 target_language=target_lang,
-                contact_query=_extract_contact_query(text),
+                contact_query=contact_q,
                 scheduled_time_utc=scheduled_utc,
                 run_time_hour=hour,
                 run_time_minute=minute,
                 frequency="ONCE",
                 topic=_extract_topic(text),
+                extra={
+                    "immediate": is_immediate,
+                    "generic_contact_call": generic_call,
+                },
             )
 
         if any(kw in lower for kw in ("find ", "search contact", "lookup ", "खोजें", "ಹುಡುಕಿ")):
@@ -486,22 +576,34 @@ class IntentService:
                 contact_query=_extract_contact_query(text),
             )
 
-        # Optional Gemini / OpenAI fallback classification outside test mode
+        # Skip redundant LLM intent classification on conversational/help turns so replies stay fast (single LLM call).
+        has_action_hint = any(
+            kw in lower
+            for kw in (
+                "call", "dial", "ring", "phone", "schedule", "remind", "email", "mail",
+                "sms", "text", "message", "contact", "automation", "history", "plan",
+                "usage", "failed", "draft", "write", "compose", "add ", "save ",
+            )
+        )
+        if is_conversational_inquiry or not has_action_hint:
+            return ParsedIntent(intent="GENERAL_HELP", language=detected_lang, target_language=target_lang)
+
+        # Optional Gemini / OpenAI fallback classification outside test mode for ambiguous task commands
         prompt = (
             "Classify this CallMate AI command into JSON with keys: "
             "intent (one of SCHEDULE_CALL, CREATE_AUTOMATION, SEND_EMAIL, SEND_SMS, "
             "LIST_UPCOMING_CALLS, EXPLAIN_FAILED_CALL, FIND_CONTACT, LIST_CONTACTS, "
             "CALL_HISTORY, GET_USAGE_AND_PLAN, DRAFT_MESSAGE, LIST_AUTOMATIONS, GENERAL_HELP), "
-            "contact_query (string or null), target_language ('en'|'hi'|'kn'), "
+            "contact_query (string or null), target_language ('en'|'hi'|'kn'|'ta'|'te'|'ml'|'mr'), "
             "frequency ('ONCE'|'DAILY'|'WEEKLY'|'MONTHLY'|null), topic (string or null). "
             f"Command: {text}"
         )
         raw_json, _, _ = await AIService.complete_chat(
             [{"role": "user", "content": prompt}],
             temperature=0.1,
-            max_tokens=200,
+            max_tokens=160,
             json_mode=True,
-            timeout=10.0,
+            timeout=4.0,
         )
         if raw_json:
             raw = json.loads(raw_json)

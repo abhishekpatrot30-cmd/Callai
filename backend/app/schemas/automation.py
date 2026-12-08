@@ -5,6 +5,7 @@ from typing import Optional, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
+from backend.app.core.languages import LANGUAGE_PATTERN
 from backend.app.models.automation import (
     AutomationFrequency,
     AutomationStatus,
@@ -59,7 +60,7 @@ class AutomationBase(BaseModel):
 
     frequency: AutomationFrequency
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
-    language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     voice_identifier: str = Field(default="alloy", min_length=1, max_length=100)
 
     start_at: datetime
@@ -178,7 +179,7 @@ class AutomationUpdate(BaseModel):
     status: Optional[AutomationStatus] = None
     frequency: Optional[AutomationFrequency] = None
     timezone: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    language: Optional[str] = Field(default=None, pattern=LANGUAGE_PATTERN)
     voice_identifier: Optional[str] = Field(default=None, min_length=1, max_length=100)
     start_at: Optional[datetime] = None
     end_at: Optional[datetime] = None

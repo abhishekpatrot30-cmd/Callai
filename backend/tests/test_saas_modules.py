@@ -121,6 +121,7 @@ async def test_subscriptions_usage_entitlements_and_admin_monitoring(
     )
     await db_session.commit()
     adm_login = await client.post("/api/v1/auth/login", json={"email": admin_email, "password": "AdminPass123!"})
+    assert adm_login.status_code == 200
     headers_adm = {"Authorization": f"Bearer {adm_login.json()['access_token']}"}
 
     assert (await client.get("/api/v1/admin/monitoring", headers=headers_adm)).status_code == 404

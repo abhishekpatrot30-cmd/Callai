@@ -7,9 +7,14 @@ import type { InboundRoute } from "@/types/assistant";
 
 interface WelcomeSectionProps {
   userName?: string;
+  userPhone?: string | null;
+  phoneVerified?: boolean;
   primaryRoute: InboundRoute | null;
   aiOnline: boolean;
   isUpdatingAvailability: boolean;
+  isLinkingLine?: boolean;
+  onQuickLinkLine?: () => Promise<void>;
+  onOpenPhoneSetup?: () => void;
   onChangeAvailability: (mode: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY" | "PAUSED") => Promise<void>;
   onRefresh: () => void;
   isRefreshing: boolean;
@@ -18,9 +23,14 @@ interface WelcomeSectionProps {
 
 export default function WelcomeSection({
   userName,
+  userPhone,
+  phoneVerified = false,
   primaryRoute,
   aiOnline,
   isUpdatingAvailability,
+  isLinkingLine = false,
+  onQuickLinkLine,
+  onOpenPhoneSetup,
   onChangeAvailability,
   onRefresh,
   isRefreshing,
@@ -36,7 +46,7 @@ export default function WelcomeSection({
       : (primaryRoute.answer_mode as any) || "AI_AFTER_RING";
 
   const availabilityLabel = !primaryRoute
-    ? "No inbound line linked"
+    ? "Setup Needed: Link Line"
     : !primaryRoute.is_active
     ? "Auto-answer paused"
     : currentMode === "ALWAYS_AI"
@@ -50,9 +60,15 @@ export default function WelcomeSection({
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28 }}
-      className="rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+      className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
     >
-      <div className="space-y-1.5">
+      <motion.div
+        aria-hidden="true"
+        animate={{ opacity: [0.35, 0.7, 0.35], scale: [1, 1.06, 1] }}
+        transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
+        className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-[#B7F34A]/15 blur-2xl"
+      />
+      <div className="relative z-10 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-[#172017] dark:text-[#F5F7F2] tracking-tight">
             {greeting} {userName ? userName.split(" ")[0] : ""}
@@ -65,7 +81,10 @@ export default function WelcomeSection({
             }`}
           >
             {primaryRoute?.is_active ? (
-              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span className="relative flex h-2 w-2" aria-hidden="true">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              </span>
             ) : (
               <Clock className="w-3.5 h-3.5" />
             )}
@@ -138,13 +157,33 @@ export default function WelcomeSection({
         </button>
 
         {!primaryRoute && (
-          <a
-            href="#phone-connection"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold border border-[#DCE4D5] dark:border-[#262C26] text-[#172017] dark:text-[#F5F7F2] hover:border-[#B7F34A]"
+          <button
+            type="button"
+            disabled={isLinkingLine}
+            onClick={() => {
+              if (phoneVerified && userPhone && onQuickLinkLine) {
+                onQuickLinkLine();
+              } else if (onOpenPhoneSetup) {
+                onOpenPhoneSetup();
+              } else if (onQuickLinkLine) {
+                onQuickLinkLine();
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-[11px] font-bold border border-[#9BD62F] bg-[#B7F34A]/20 text-[#2E4606] dark:bg-[#B7F34A]/15 dark:text-[#B7F34A] hover:bg-[#B7F34A]/30 transition-colors disabled:opacity-50"
           >
-            <Shield className="w-3.5 h-3.5 text-[#65a30d] dark:text-[#B7F34A]" />
-            <span>Connect Line</span>
-          </a>
+            {isLinkingLine ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Shield className="w-3.5 h-3.5 text-[#65a30d] dark:text-[#B7F34A]" />
+            )}
+            <span>
+              {isLinkingLine
+                ? "Linking..."
+                : phoneVerified && userPhone
+                ? "Link My Line"
+                : "Connect Line"}
+            </span>
+          </button>
         )}
       </div>
     </motion.section>

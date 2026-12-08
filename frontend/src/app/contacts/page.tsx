@@ -30,7 +30,8 @@ import {
   Copy,
   Check,
   LayoutGrid,
-  Table as TableIcon
+  Table as TableIcon,
+  Bot
 } from "lucide-react";
 import { api } from "@/lib/api";
 import EmptyState from "@/components/EmptyState";
@@ -63,6 +64,7 @@ interface ContactItem {
   zip_code?: string | null;
   relationship_type?: string;
   preferred_language: string;
+  inbound_handling?: "default" | "ai_speak" | "forward_owner" | "voicemail";
   notes?: string | null;
   private_contact: boolean;
   created_at: string;
@@ -78,6 +80,7 @@ export default function ContactsPage() {
   const [totalDbCount, setTotalDbCount] = useState(0);
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sortBy, setSortBy] = useState("name");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
   const [isLoading, setIsLoading] = useState(true);
@@ -101,23 +104,35 @@ export default function ContactsPage() {
     text: string;
   } | null>(null);
 
-  const loadContacts = useCallback(async () => {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const loadContacts = useCallback(async (overrideSearch?: string) => {
     if (!user) return;
+    const activeSearch = overrideSearch !== undefined ? overrideSearch.trim() : debouncedSearch;
     setIsLoading(true);
     setLoadError(null);
     try {
       const [data, countRes] = await Promise.all([
         api.listContacts(
-          search.trim() || undefined,
+          activeSearch || undefined,
           0,
           500,
           sortBy,
           sortOrder
         ),
-        api.getContactsCount().catch(() => ({ total: 0 })),
+        activeSearch ? Promise.resolve(null) : api.getContactsCount().catch(() => ({ total: 0 })),
       ]);
       setContacts(data || []);
-      setTotalDbCount(countRes?.total || (data ? data.length : 0));
+      if (countRes && typeof countRes.total === "number") {
+        setTotalDbCount(countRes.total);
+      } else if (!activeSearch) {
+        setTotalDbCount(data ? data.length : 0);
+      }
       setCurrentPage(1);
     } catch (e: any) {
       if (e?.status === 401) {
@@ -128,7 +143,7 @@ export default function ContactsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [user, search, sortBy, sortOrder, router]);
+  }, [user, debouncedSearch, sortBy, sortOrder, router]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -143,7 +158,8 @@ export default function ContactsPage() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (user) {
-      loadContacts();
+      setDebouncedSearch(search.trim());
+      loadContacts(search);
     }
   };
 
@@ -169,6 +185,7 @@ export default function ContactsPage() {
       notes: contact.notes || "",
       private_contact: contact.private_contact,
       preferred_language: contact.preferred_language || "en",
+      inbound_handling: contact.inbound_handling || "default",
     });
     setIsFormModalOpen(true);
   };
@@ -211,6 +228,32 @@ export default function ContactsPage() {
     navigator.clipboard.writeText(phoneStr);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleToggleAiSpeak = async (contact: ContactItem) => {
+    const nextMode = contact.inbound_handling === "ai_speak" ? "default" : "ai_speak";
+    try {
+      const updated = await api.updateContact(contact.id, { inbound_handling: nextMode });
+      setContacts((prev) =>
+        prev.map((item) => (item.id === contact.id ? { ...item, inbound_handling: updated.inbound_handling } : item))
+      );
+      if (viewingContact?.id === contact.id) {
+        setViewingContact({ ...viewingContact, inbound_handling: updated.inbound_handling });
+      }
+      setStatusNotification({
+        type: "success",
+        text:
+          nextMode === "ai_speak"
+            ? `AI Assistant will now receive calls from "${contact.name}" and speak with them automatically.`
+            : `"${contact.name}" switched back to your line default inbound mode.`,
+      });
+      setTimeout(() => setStatusNotification(null), 5000);
+    } catch (e: any) {
+      setStatusNotification({
+        type: "error",
+        text: e.message || "Could not update inbound AI mode for contact.",
+      });
+    }
   };
 
   const handleImportComplete = (importedCount: number, skippedCount: number) => {
@@ -328,6 +371,25 @@ export default function ContactsPage() {
             </button>
           )}
         </form>
+
+        {user?.email && (
+          <button
+            type="button"
+            onClick={() =>
+              setSearch((prev) =>
+                prev.trim().toLowerCase() === user.email.toLowerCase() ? "" : user.email
+              )
+            }
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors shrink-0 ${
+              search.trim().toLowerCase() === user.email.toLowerCase()
+                ? "bg-brand-600 text-white border-brand-600"
+                : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-brand-500"
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span>My Email Numbers</span>
+          </button>
+        )}
 
         <div className="flex items-center gap-3 w-full md:w-auto justify-between md:justify-end">
           <div className="flex items-center gap-2 text-xs">
@@ -552,9 +614,21 @@ export default function ContactsPage() {
                         </div>
                       </div>
 
-                      {/* Bottom Row: Date & Schedule Call Button */}
-                      <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Added {new Date(c.created_at).toLocaleDateString("en-IN")}</span>
+                      {/* Bottom Row: Inbound AI Mode + Date & Schedule Call Button */}
+                      <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800/60 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleAiSpeak(c)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                            c.inbound_handling === "ai_speak"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                              : "bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-800/60 dark:text-slate-400 dark:border-slate-700 hover:border-brand-400"
+                          }`}
+                          title="Toggle AI Assistant answering & speaking when this contact calls"
+                        >
+                          <Bot className="w-3 h-3" />
+                          <span>{c.inbound_handling === "ai_speak" ? "AI Receive & Speak: ON" : "AI Speak: Line Default"}</span>
+                        </button>
                         <Link
                           href={`/schedules?contact_id=${c.id}`}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 transition-colors"
@@ -788,6 +862,29 @@ export default function ContactsPage() {
                   <span className="text-slate-900 dark:text-white text-right max-w-xs">{viewingContact.street_address}</span>
                 </div>
               )}
+              <div className="flex justify-between items-center">
+                <span className="text-slate-500">When They Call Me:</span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAiSpeak(viewingContact)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    viewingContact.inbound_handling === "ai_speak"
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
+                      : "bg-white text-slate-600 border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 hover:border-brand-400"
+                  }`}
+                >
+                  <Bot className="w-3 h-3" />
+                  <span>
+                    {viewingContact.inbound_handling === "ai_speak"
+                      ? "Receive & AI Speaks: ON"
+                      : viewingContact.inbound_handling === "voicemail"
+                      ? "Direct Voicemail"
+                      : viewingContact.inbound_handling === "forward_owner"
+                      ? "Ring Me First"
+                      : "Follow Line Default (Click to Enable AI)"}
+                  </span>
+                </button>
+              </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Privacy Status:</span>
                 <span className={`font-semibold ${viewingContact.private_contact ? "text-purple-600" : "text-emerald-600"}`}>

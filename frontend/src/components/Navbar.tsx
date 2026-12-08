@@ -7,7 +7,6 @@ import { useAuth } from "@/lib/auth-context";
 import {
   LayoutDashboard,
   PhoneCall,
-  Sparkles,
   Mic,
   Calendar,
   History,
@@ -68,7 +67,7 @@ export default function Navbar() {
     { href: "/calls", label: "Calls", icon: PhoneCall },
     { href: "/contacts", label: "Contacts", icon: Users },
     { href: "/voices", label: "Voice Studio", icon: Mic },
-    { href: "/schedules", label: "Schedules", icon: Calendar },
+    { href: "/schedules", label: "Schedule Call", icon: Calendar },
     { href: "/automations", label: "Automations", icon: Zap },
     { href: "/history", label: "Call History", icon: History },
   ];

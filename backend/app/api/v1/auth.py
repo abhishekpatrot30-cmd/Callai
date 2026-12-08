@@ -42,6 +42,46 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _ensure_user_phone_route(db: AsyncSession, user: User) -> None:
+    """Automatically connects the authenticated user's personal phone line for inbound call handling & live display."""
+    if not user.phone:
+        return
+    try:
+        from backend.app.models.intelligence import InboundRoute
+        from backend.app.schemas.contact import normalize_phone_number
+        from backend.app.core.languages import normalize_language_code
+
+        existing = (
+            await db.execute(select(InboundRoute).where(InboundRoute.user_id == user.id))
+        ).scalars().first()
+        if existing:
+            return
+
+        norm_phone = normalize_phone_number(user.phone)
+        taken = (
+            await db.execute(select(InboundRoute).where(InboundRoute.phone_number == norm_phone))
+        ).scalars().first()
+        if taken:
+            return
+
+        route = InboundRoute(
+            user_id=user.id,
+            phone_number=norm_phone,
+            language=normalize_language_code(user.preferred_language or "en"),
+            handoff_phone_number=norm_phone,
+            answer_mode="AI_AFTER_RING",
+            ring_timeout_seconds=15,
+            voicemail_enabled=True,
+            enable_recording=False,
+            ai_disclosure_enabled=True,
+            is_active=True,
+        )
+        db.add(route)
+        await db.commit()
+    except Exception as exc:
+        logger.debug("Auto-link user phone route skipped for user %s: %s", user.id, exc)
+
+
 def _is_secure_cookie_request(request: Request) -> bool:
     if settings.COOKIE_SECURE or settings.FORCE_HTTPS or settings.APP_ENV.lower() == "production":
         return True
@@ -92,15 +132,15 @@ def normalize_phone(phone: Optional[str]) -> Optional[str]:
     return f"+{cleaned}"
 
 def serialize_user(user: User) -> dict:
-    """Format user data for API responses."""
+    """Format user data for API responses (always user-scoped, no admin UI roles)."""
     return {
         "id": user.id,
         "email": user.email,
         "phone": user.phone,
         "full_name": user.full_name,
-        "role": user.role.value if hasattr(user.role, "value") else str(user.role),
-        "custom_role": getattr(user, "custom_role", None),
-        "allowed_modules": getattr(user, "allowed_modules", None),
+        "role": "user",
+        "custom_role": None,
+        "allowed_modules": None,
         "status": user.status.value if hasattr(user.status, "value") else str(user.status),
         "is_verified": user.is_verified,
         "email_verified": getattr(user, "email_verified", False),
@@ -210,17 +250,6 @@ async def register(
     refresh_token = create_refresh_token({"sub": str(new_user.id), "tv": tv})
     _set_auth_cookies(response, request, access_token, refresh_token)
 
-    client_ip = request.client.host if request.client else None
-    background_tasks.add_task(
-        CommunicationService.notify_superadmin_auth_event,
-        event_type="REGISTER",
-        user_email=new_user.email,
-        full_name=new_user.full_name,
-        user_phone=new_user.phone,
-        user_role=new_user.role.value,
-        ip_address=client_ip,
-    )
-
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -274,6 +303,7 @@ async def login(
     user.last_login_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(user)
+    await _ensure_user_phone_route(db, user)
 
     # If remember_me is true, issue extended refresh token
     refresh_delta = timedelta(days=30) if credentials.remember_me else None
@@ -287,17 +317,6 @@ async def login(
         access_token,
         refresh_token,
         refresh_days=30 if credentials.remember_me else None,
-    )
-
-    client_ip = request.client.host if request.client else None
-    background_tasks.add_task(
-        CommunicationService.notify_superadmin_auth_event,
-        event_type="LOGIN",
-        user_email=user.email,
-        full_name=user.full_name,
-        user_phone=user.phone,
-        user_role=user.role.value,
-        ip_address=client_ip,
     )
 
     return TokenResponse(
@@ -439,7 +458,7 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
         target=email_clean,
         v_type=VerificationType.EMAIL_VERIFICATION,
         expiry_minutes=15,
-        cooldown_seconds=0 if is_dev else 60
+        cooldown_seconds=0 if is_dev else 5
     )
     await CommunicationService.send_email_verification(user.email, code, user.full_name)
 
@@ -516,7 +535,7 @@ async def resend_phone_otp(payload: ResendPhoneOtpRequest, db: AsyncSession = De
         fallback_email=user.email,
         full_name=user.full_name,
         expiry_minutes=10,
-        cooldown_seconds=0 if is_dev else 60,
+        cooldown_seconds=0 if is_dev else 5,
         allow_unconfigured_local=is_dev,
     )
     delivery_method = dispatch["delivery_method"]
@@ -569,7 +588,7 @@ async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Dep
                 target=target,
                 v_type=VerificationType.PASSWORD_RESET,
                 expiry_minutes=15,
-                cooldown_seconds=0 if is_dev else 60
+                cooldown_seconds=0 if is_dev else 5
             )
             if "@" in target:
                 await CommunicationService.send_email_verification(
@@ -646,6 +665,7 @@ async def complete_onboarding(
     current_user.onboarding_completed = True
     await db.commit()
     await db.refresh(current_user)
+    await _ensure_user_phone_route(db, current_user)
 
     await AuditService.log_action(
         db=db,
@@ -697,7 +717,7 @@ def _mask_otp_target(channel: str, value: str) -> str:
 
 @router.post(
     "/otp-login/request",
-    dependencies=[Depends(rate_limit_dependency("auth_otp_login_req", max_requests=5, window_seconds=60))],
+    dependencies=[Depends(rate_limit_dependency("auth_otp_login_req", max_requests=15, window_seconds=60))],
 )
 async def request_otp_login(
     payload: OtpLoginRequest,
@@ -707,6 +727,7 @@ async def request_otp_login(
     channel = payload.channel
     raw_id = payload.identifier.strip()
     is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
 
     if channel == "google":
         email_clean = raw_id.lower()
@@ -734,7 +755,7 @@ async def request_otp_login(
             target=user.email,
             v_type=VerificationType.EMAIL_VERIFICATION,
             expiry_minutes=10,
-            cooldown_seconds=0 if is_test else 60,
+            cooldown_seconds=0 if (is_dev or is_test) else 5,
         )
         try:
             sent = await CommunicationService.send_email_verification(
@@ -742,6 +763,18 @@ async def request_otp_login(
             )
         except Exception as exc:
             logger.warning("Google OTP email dispatch failed for %s: %s", user.email, exc)
+            from backend.app.models.verification import VerificationCode
+            from sqlalchemy import update as _sa_update
+            await db.execute(
+                _sa_update(VerificationCode)
+                .where(
+                    VerificationCode.user_id == user.id,
+                    VerificationCode.verification_type == VerificationType.EMAIL_VERIFICATION,
+                    VerificationCode.is_used.is_(False),
+                )
+                .values(is_used=True)
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Could not deliver OTP email right now. Please verify your email or try again shortly.",
@@ -754,7 +787,7 @@ async def request_otp_login(
             )
 
         return {
-            "message": f"A 6-digit verification OTP has been sent to {_mask_otp_target('google', user.email)}.",
+            "message": f"A 6-digit sign-in code has been sent to {_mask_otp_target('google', user.email)}.",
             "channel": "google",
             "masked_target": _mask_otp_target("google", user.email),
         }
@@ -789,16 +822,15 @@ async def request_otp_login(
         fallback_email=user.email,
         full_name=user.full_name,
         expiry_minutes=10,
-        cooldown_seconds=0 if is_test else 60,
-        allow_unconfigured_local=is_test,
+        cooldown_seconds=0 if (is_dev or is_test) else 5,
+        allow_unconfigured_local=(is_dev or is_test),
     )
     delivery_method = dispatch["delivery_method"]
     if delivery_method == "email_fallback":
         masked_email = _mask_otp_target("google", user.email)
         return {
             "message": (
-                f"Twilio Trial SMS is restricted for unverified numbers, so we sent a real 6-digit OTP "
-                f"to your registered email ({masked_email})."
+                f"We sent a 6-digit sign-in code to your email ({masked_email})."
             ),
             "channel": "phone",
             "delivery_method": "email_fallback",
@@ -807,7 +839,7 @@ async def request_otp_login(
 
     masked_phone = _mask_otp_target("phone", target_phone)
     return {
-        "message": f"A verification OTP has been sent via SMS to {masked_phone}.",
+        "message": f"A 6-digit sign-in code has been sent to {masked_phone}.",
         "channel": "phone",
         "delivery_method": delivery_method,
         "masked_target": masked_phone,
@@ -876,6 +908,7 @@ async def verify_otp_login(
     user.last_login_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(user)
+    await _ensure_user_phone_route(db, user)
 
     await AuditService.log_action(
         db=db,

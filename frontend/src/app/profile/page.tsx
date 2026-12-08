@@ -394,9 +394,13 @@ export default function ProfilePage() {
                     onChange={(e) => setPreferredLanguage(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-500 outline-none font-medium"
                   >
-                    <option value="en">English (Indian Vernacular Cadence)</option>
-                    <option value="kn">ಕನ್ನಡ (Kannada Native Bengaluru)</option>
-                    <option value="hi">हिंदी (Hindi Standard Northern)</option>
+                    <option value="en">English (India)</option>
+                    <option value="hi">हिंदी (Hindi)</option>
+                    <option value="kn">ಕನ್ನಡ (Kannada)</option>
+                    <option value="ta">தமிழ் (Tamil)</option>
+                    <option value="te">తెలుగు (Telugu)</option>
+                    <option value="ml">മലയാളം (Malayalam)</option>
+                    <option value="mr">मराठी (Marathi)</option>
                   </select>
                 </div>
 

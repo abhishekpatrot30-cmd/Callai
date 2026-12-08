@@ -121,10 +121,14 @@ export default function StatisticsCard({
               key={c.label}
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, delay: 0.06 + idx * 0.04 }}
-              whileHover={{ y: -2 }}
-              className="group rounded-2xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] hover:border-[#B7F34A]/70 p-4 sm:p-5 transition-all"
+              transition={{ duration: 0.25, delay: 0.06 + idx * 0.05 }}
+              whileHover={{ y: -3, scale: 1.01 }}
+              className="group relative overflow-hidden rounded-2xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] hover:border-[#B7F34A]/80 hover:shadow-md p-4 sm:p-5 transition-all"
             >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-6 -top-6 w-20 h-20 rounded-full bg-[#B7F34A]/10 opacity-0 group-hover:opacity-100 blur-xl transition-opacity duration-300"
+              />
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1.5 min-w-0">
                   <p className="text-xs font-semibold text-[#566156] dark:text-[#A0A69D] truncate">

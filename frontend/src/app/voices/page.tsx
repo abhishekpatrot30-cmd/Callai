@@ -278,9 +278,13 @@ export default function VoicesPage() {
                     onChange={(e) => setVoiceLanguage(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-slate-900 dark:text-white outline-none"
                   >
-                    <option value="en">English (Indian)</option>
-                    <option value="kn">ಕನ್ನಡ (Kannada)</option>
+                    <option value="en">English (India)</option>
                     <option value="hi">हिंदी (Hindi)</option>
+                    <option value="kn">ಕನ್ನಡ (Kannada)</option>
+                    <option value="ta">தமிழ் (Tamil)</option>
+                    <option value="te">తెలుగు (Telugu)</option>
+                    <option value="ml">മലയാളം (Malayalam)</option>
+                    <option value="mr">मराठी (Marathi)</option>
                   </select>
                 </div>
 

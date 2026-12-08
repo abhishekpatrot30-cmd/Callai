@@ -325,9 +325,9 @@ export default function OnboardingPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs">
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
                 <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-brand-500" /> AI Message Composer
+                  <Sparkles className="w-3.5 h-3.5 text-brand-500" /> AI Call Answering
                 </p>
-                <p className="text-[11px] text-slate-500">Draft, tune tone, and edit messages before any call is queued.</p>
+                <p className="text-[11px] text-slate-500">Screen callers, answer questions naturally, and collect voicemails.</p>
               </div>
 
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">

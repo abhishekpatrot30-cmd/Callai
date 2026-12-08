@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
+import { selectIncomingCallAlert } from "@/lib/incoming-alert";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import CallDetailModal from "@/components/CallDetailModal";
 import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
@@ -11,23 +12,23 @@ import type { NotificationItem } from "@/types/assistant";
 
 function getWorkspaceTitle(pathname: string): string {
   if (pathname.startsWith("/assistant")) return "AI Assistant";
-  if (pathname.startsWith("/incoming-calls")) return "Incoming Calls & Voicemail";
+  if (pathname.startsWith("/incoming-calls")) return "Incoming Calls";
+  if (pathname.startsWith("/voicemail")) return "Voicemail";
   if (pathname.startsWith("/outgoing-calls")) return "Outgoing Calls";
   if (pathname.startsWith("/upcoming-calls")) return "Upcoming & Missed Calls";
   if (pathname.startsWith("/calls")) return "Call Manager";
   if (pathname.startsWith("/contacts")) return "Contacts";
   if (pathname.startsWith("/history")) return "Call History";
-  if (pathname.startsWith("/schedules")) return "Call Schedules";
+  if (pathname.startsWith("/schedules")) return "Schedule Call";
   if (pathname.startsWith("/automations")) return "Smart Automations";
   if (pathname.startsWith("/conversations")) return "Conversations";
   if (pathname.startsWith("/voices")) return "Voice Studio";
-  if (pathname.startsWith("/voice-settings")) return "AI Training & Voice";
+  if (pathname.startsWith("/voice-settings")) return "Voice Settings";
   if (pathname.startsWith("/notifications")) return "Notifications";
   if (pathname.startsWith("/usage")) return "Usage Metrics";
   if (pathname.startsWith("/billing")) return "Plan & Billing";
   if (pathname.startsWith("/profile")) return "Profile & Account";
   if (pathname.startsWith("/settings")) return "Settings";
-  if (pathname.startsWith("/composer")) return "Messages";
   return "CallMate AI";
 }
 
@@ -39,6 +40,8 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+  const [recentCalls, setRecentCalls] = useState<any[]>([]);
+  const [dismissedIncomingIds, setDismissedIncomingIds] = useState<number[]>([]);
 
   const loadShellData = useCallback(async () => {
     if (!user) return;
@@ -59,7 +62,34 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
 
   useEffect(() => {
     loadShellData();
-  }, [loadShellData, pathname]);
+    const interval = setInterval(() => {
+      loadShellData();
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, [loadShellData]);
+
+  useEffect(() => {
+    if (!user) return;
+    const pollIncoming = async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const latest = await api.listCallHistory({ limit: 8 });
+        if (Array.isArray(latest)) {
+          setRecentCalls(latest);
+        }
+      } catch {
+        // Non-blocking polling fallback
+      }
+    };
+    pollIncoming();
+    const timer = setInterval(pollIncoming, 3000);
+    return () => clearInterval(timer);
+  }, [user]);
+
+  const incomingCallAlert = useMemo(
+    () => selectIncomingCallAlert(recentCalls, dismissedIncomingIds),
+    [recentCalls, dismissedIncomingIds]
+  );
 
   const handleMarkRead = async (id: string) => {
     await api.markNotificationRead(id);
@@ -82,6 +112,10 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
       onMarkNotificationRead={handleMarkRead}
       onMarkAllNotificationsRead={handleMarkAllRead}
       onSelectCallDetail={(id) => setSelectedCallId(id)}
+      incomingCallAlert={incomingCallAlert}
+      onDismissIncomingAlert={(id) =>
+        setDismissedIncomingIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+      }
       user={user}
       onLogout={logout}
     >

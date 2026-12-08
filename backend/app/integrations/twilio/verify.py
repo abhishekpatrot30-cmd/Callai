@@ -51,6 +51,50 @@ class TwilioVerifyClient:
         return Client(account_sid, auth_token), service_sid
 
     @classmethod
+    def has_programmable_sms(cls) -> bool:
+        account_sid, auth_token, _ = cls._credentials()
+        from_num = (settings.TELEPHONY_FROM_NUMBER or "").strip()
+        if not from_num or from_num == "+918000000000":
+            return False
+        return not _is_placeholder(account_sid) and bool(auth_token)
+
+    @classmethod
+    async def send_programmable_sms(
+        cls,
+        to_phone: str,
+        body: str,
+    ) -> Dict[str, Any]:
+        """
+        Dispatches an SMS directly via Twilio Programmable Messaging REST API
+        when TWILIO_VERIFY_SERVICE_SID is not configured.
+        """
+        account_sid, auth_token, _ = cls._credentials()
+        from_num = (settings.TELEPHONY_FROM_NUMBER or "").strip()
+        if _is_placeholder(account_sid) or not auth_token or not from_num or from_num == "+918000000000":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Twilio Programmable SMS credentials are not configured.",
+            )
+
+        client = Client(account_sid, auth_token)
+
+        def _create_sms() -> Any:
+            return client.messages.create(to=to_phone, from_=from_num, body=body)
+
+        try:
+            msg = await asyncio.to_thread(_create_sms)
+            logger.info(f"[TWILIO SMS OTP] Sent SMS to {to_phone} (sid={msg.sid}, status={msg.status})")
+            return {"sid": msg.sid, "status": msg.status, "to": to_phone}
+        except TwilioRestException as exc:
+            logger.warning(f"[TWILIO SMS OTP] Failed to SMS {to_phone} (code={exc.code}): {exc.msg}")
+            headers = {"X-Twilio-Error-Code": str(exc.code)} if exc.code is not None else None
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Twilio SMS error: {exc.msg}",
+                headers=headers,
+            )
+
+    @classmethod
     async def send_sms_verification(
         cls,
         to_phone: str,

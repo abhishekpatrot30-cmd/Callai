@@ -44,6 +44,7 @@ async def test_private_mode_disables_all_admin_access_and_user_inspection(
     await db_session.commit()
     await db_session.refresh(regular_user)
 
+    # Every account signs in cleanly as a standard user; all /api/v1/admin/* endpoints remain unmounted (404)
     for email, password in (
         ("private_superadmin@callmate.ai", "SuperSecurePassword123!"),
         ("private_admin@callmate.ai", "AdminPassword123!"),
@@ -51,6 +52,7 @@ async def test_private_mode_disables_all_admin_access_and_user_inspection(
     ):
         login_res = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
         assert login_res.status_code == 200
+        assert login_res.json()["user"]["role"] == "user"
         headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
 
         for path in (

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { Save, CheckCircle2, AlertCircle, SlidersHorizontal } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { SUPPORTED_LANGUAGES, type SupportedLanguageCode } from "@/lib/languages";
 import type { UserPreference } from "@/types/assistant";
 
 interface PersonalPreferenceFormProps {
@@ -21,7 +22,7 @@ export default function PersonalPreferenceForm({
 }: PersonalPreferenceFormProps) {
   const { updateUser } = useAuth();
   const [assistantName, setAssistantName] = useState(initialPreference.assistant_name);
-  const [language, setLanguage] = useState<"en" | "hi" | "kn">(initialPreference.preferred_language);
+  const [language, setLanguage] = useState<SupportedLanguageCode>(initialPreference.preferred_language);
   const [voice, setVoice] = useState(initialPreference.preferred_voice);
   const [style, setStyle] = useState<"polite" | "formal" | "friendly" | "concise">(
     initialPreference.communication_style
@@ -85,7 +86,7 @@ export default function PersonalPreferenceForm({
             Personal AI Assistant Preferences
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Configure your assistant identity, EN/HI/KN defaults, calling hours, and safety rules.
+            Configure your assistant identity, 7-language defaults, calling hours, and safety rules.
           </p>
         </div>
       </div>
@@ -125,12 +126,14 @@ export default function PersonalPreferenceForm({
           </span>
           <select
             value={language}
-            onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "kn")}
+            onChange={(e) => setLanguage(e.target.value as SupportedLanguageCode)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
           >
-            <option value="en">English (en)</option>
-            <option value="hi">Hindi (hi)</option>
-            <option value="kn">Kannada (kn)</option>
+            {SUPPORTED_LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.displayLabel}
+              </option>
+            ))}
           </select>
         </label>
 

@@ -35,7 +35,8 @@ class Contact(Base):
     zip_code = Column(String(20), nullable=True)
     
     # Preferences & Privacy
-    preferred_language = Column(String(10), default="en", nullable=False) # en, kn, hi
+    preferred_language = Column(String(10), default="en", nullable=False) # en, hi, kn, ta, te, ml, mr
+    inbound_handling = Column(String(32), default="default", nullable=False) # default, ai_speak, forward_owner, voicemail
     notes = Column(Text, nullable=True)
     private_contact = Column(Boolean, default=False, nullable=False)
     

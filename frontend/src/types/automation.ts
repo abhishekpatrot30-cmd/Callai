@@ -1,3 +1,5 @@
+import type { SupportedLanguageCode } from "@/lib/languages";
+
 export type AutomationFrequency = "ONCE" | "DAILY" | "WEEKLY" | "MONTHLY";
 
 export type AutomationStatus =
@@ -52,7 +54,7 @@ export interface Automation {
   frequency: AutomationFrequency;
   status: AutomationStatus;
   timezone: string;
-  language: "en" | "hi" | "kn" | string;
+  language: SupportedLanguageCode | string;
   voice_identifier: string;
   start_at: string;
   end_at?: string | null;
@@ -86,7 +88,7 @@ export interface AutomationCreatePayload {
   consent_record_id?: number | null;
   frequency: AutomationFrequency;
   timezone: string;
-  language: "en" | "hi" | "kn";
+  language: SupportedLanguageCode;
   voice_identifier: string;
   start_at: string;
   end_at?: string | null;

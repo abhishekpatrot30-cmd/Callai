@@ -106,7 +106,7 @@ export default function RecentCalls({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {calls.map((call) => {
+          {calls.map((call, idx) => {
             const badge = getStatusBadge(call);
             const BadgeIcon = badge.icon;
             const isInbound =
@@ -116,8 +116,12 @@ export default function RecentCalls({
             const callerPhone = call.contact?.phone || call.recipient_phone || "";
 
             return (
-              <div
+              <motion.div
                 key={call.id}
+                initial={{ opacity: 0, x: -8 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.2, delay: idx * 0.04 }}
+                whileHover={{ x: 3 }}
                 className="p-3.5 rounded-2xl bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] hover:border-[#B7F34A]/60 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="flex items-start gap-3 min-w-0">
@@ -173,7 +177,7 @@ export default function RecentCalls({
                   <Eye className="w-3.5 h-3.5" />
                   <span>View Details</span>
                 </button>
-              </div>
+              </motion.div>
             );
           })}
         </div>

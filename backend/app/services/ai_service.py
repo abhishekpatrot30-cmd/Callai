@@ -7,6 +7,12 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 import httpx  # noqa: F401 - kept for backward-compatible test monkeypatching
 
 from backend.app.core.config import settings
+from backend.app.core.languages import (
+    LANGUAGE_METADATA,
+    detect_language_from_text,
+    get_language_label,
+    normalize_language_code,
+)
 from backend.app.services import ai_provider_manager as manager_mod
 from backend.app.services.ai_provider_manager import ai_provider_manager
 from backend.app.services.ai_providers import (
@@ -27,7 +33,12 @@ def _clean_prompt_topic(raw_intent: str) -> str:
         text,
         flags=re.IGNORECASE,
     ).strip()
-    text = re.sub(r"\s+(?:in\s+(?:kannada|hindi|english))$", "", text, flags=re.IGNORECASE).strip()
+    text = re.sub(
+        r"\s+(?:in\s+(?:kannada|hindi|english|tamil|telugu|malayalam|marathi))$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
     return text or (raw_intent or "").strip()
 
 
@@ -120,10 +131,12 @@ class AIService:
         if not clean_intent:
             raise AIInvalidInputError("Intent description cannot be empty.")
 
+        clean_lang = normalize_language_code(language)
+        lang_label = get_language_label(clean_lang)
         prompt = (
             f"Act as CallMate AI, a personal call assistant in India. "
             f"Write a spoken phone message for recipient '{recipient_name or 'there'}' "
-            f"with intent: '{clean_intent}'. Tone: {tone}. Language: {language} (use English, Hindi, or Kannada script). "
+            f"with intent: '{clean_intent}'. Tone: {tone}. Target language: {lang_label} ('{clean_lang}', using native {clean_lang} script). "
             f"Provide a brief title and the exact spoken message. Return JSON with 'title' and 'content'."
         )
         raw_json, ai_provider, provider_note = await AIService.complete_chat(
@@ -182,6 +195,54 @@ class AIService:
             else:
                 content = f"नमस्ते{name_part}! यह कॉलमेट एआई का संदेश है: {topic}। समय मिलने पर जवाब दीजिएगा।"
             title = f"कॉल संदेश: {topic[:25]}..."
+        elif language == "ta":  # Tamil
+            if tone == "urgent":
+                content = f"வணக்கம்{name_part}, இது அவசர தகவல்: {topic}. தயவுசெய்து உடனே தொடர்பு கொள்ளவும்."
+            elif tone == "formal":
+                content = f"வணக்கம்{name_part}. நான் கால்மேட் ஏஐ வழியாக அழைக்கிறேன். விஷயம்: {topic}. வசதியான நேரத்தில் பதில் அளிக்கவும்."
+            elif is_appt:
+                content = f"வணக்கம்{name_part}! உங்கள் நியமனம் அல்லது சந்திப்பு ({topic}) குறித்த நினைவூட்டல். தயவுசெய்து உறுதிப்படுத்தவும்."
+            elif is_billing:
+                content = f"வணக்கம்{name_part}! கட்டணம் அல்லது பில் ({topic}) குறித்த தகவல். தயவுசெய்து சரிபார்க்கவும்."
+            else:
+                content = f"வணக்கம்{name_part}! இது கால்மேட் ஏஐ செய்தி: {topic}. நேரம் கிடைக்கும்போது தெரிவிக்கவும்."
+            title = f"அழைப்பு செய்தி: {topic[:25]}..."
+        elif language == "te":  # Telugu
+            if tone == "urgent":
+                content = f"నమస్కారం{name_part}, ఇది అత్యవసర సమాచారం: {topic}. దయచేసి వెంటనే సంప్రదించండి."
+            elif tone == "formal":
+                content = f"నమస్కారం{name_part}. నేను కాల్‌మేట్ ఏఐ ద్వారా కాల్ చేస్తున్నాను. విషయం: {topic}. మీకు అనుకూలమైనప్పుడు తెలియజేయండి."
+            elif is_appt:
+                content = f"నమస్కారం{name_part}! మీ అపాయింట్‌మెంట్ లేదా మీటింగ్ ({topic}) గురించి గుర్తు చేయడానికి కాల్ చేస్తున్నాము. దయచేసి నిర్ధారించండి."
+            elif is_billing:
+                content = f"నమస్కారం{name_part}! బిల్లు లేదా చెల్లింపు ({topic}) గురించిన సమాచారం. దయచేసి తనిఖీ చేయండి."
+            else:
+                content = f"నమస్కారం{name_part}! ఇది కాల్‌మేట్ ఏఐ సందేశం: {topic}. వీలైనప్పుడు తెలియజేయండి."
+            title = f"కాల్ సందేశం: {topic[:25]}..."
+        elif language == "ml":  # Malayalam
+            if tone == "urgent":
+                content = f"നമസ്കാരം{name_part}, ഇതൊരു അടിയന്തര അറിയിപ്പാണ്: {topic}. ദയവായി ഉടൻ ബന്ധപ്പെടുക."
+            elif tone == "formal":
+                content = f"നമസ്കാരം{name_part}. ഞാൻ കോൾമേറ്റ് എഐ വഴിയാണ് വിളിക്കുന്നത്. വിഷയം: {topic}. സൗകര്യപ്രദമായപ്പോൾ അറിയിക്കുക."
+            elif is_appt:
+                content = f"നമസ്കാരം{name_part}! നിങ്ങളുടെ അപ്പോയിന്റ്മെന്റ് ({topic}) ഓർമ്മിപ്പിക്കാനാണ് വിളിക്കുന്നത്. ദയവായി സ്ഥിരീകരിക്കുക."
+            elif is_billing:
+                content = f"നമസ്കാരം{name_part}! പേയ്‌മെന്റ് അല്ലെങ്കിൽ ബിൽ ({topic}) സംബന്ധിച്ച അറിയിപ്പ്. ദയവായി പരിശോധിക്കുക."
+            else:
+                content = f"നമസ്കാരം{name_part}! കോൾമേറ്റ് എഐ സന്ദേശം: {topic}. സമയമാകുമ്പോൾ മറുപടി നൽകുക."
+            title = f"കോൾ സന്ദേശം: {topic[:25]}..."
+        elif language == "mr":  # Marathi
+            if tone == "urgent":
+                content = f"नमस्कार{name_part}, हा एक तातडीचा निरोप आहे: {topic}. कृपया लवकरात लवकर संपर्क साधा."
+            elif tone == "formal":
+                content = f"नमस्कार{name_part}. मी कॉलमेट एआय कडून बोलत आहे. विषय: {topic}. आपल्या सोयीनुसार कळवावे."
+            elif is_appt:
+                content = f"नमस्कार{name_part}! तुमच्या भेटीबाबत ({topic}) आठवण करून देण्यासाठी कॉल केला आहे. कृपया वेळ निश्चित करा."
+            elif is_billing:
+                content = f"नमस्कार{name_part}! बिल किंवा पेमेंटबाबत ({topic}) माहिती. कृपया तपशील तपासा."
+            else:
+                content = f"नमस्कार{name_part}! हा कॉलमेट एआय निरोप आहे: {topic}. वेळ मिळाल्यावर कळवा."
+            title = f"कॉल निरोप: {topic[:25]}..."
         else:  # English default
             if tone == "urgent":
                 content = f"Hello{name_part}, this is an urgent notification regarding {topic}. Please get back at your earliest convenience."
@@ -223,13 +284,19 @@ class AIService:
         ctx = user_context or {}
         custom_instr = (ctx.get("custom_instructions") or "").strip()
         extra_instr = f" Follow user custom instruction: {custom_instr}." if custom_instr else ""
+        effective_lang = detect_language_from_text(question, fallback=language)
+        supported_list = ", ".join(f"'{c}'={LANGUAGE_METADATA[c]['name']}" for c in LANGUAGE_METADATA)
         sys_prompt = (
             f"You are {assistant_name}, a fast, warm, natural personal AI calling & communication assistant in CallMate AI "
             f"(powered by OpenAI & Google Gemini). Reply concisely (1-3 friendly, natural sentences unless asked for details) "
-            f"in everyday conversational {language} ('en'=English, 'hi'=Hindi, 'kn'=Kannada) with a {tone} tone, "
+            f"in everyday conversational {get_language_label(effective_lang)} (code '{effective_lang}') with a {tone} tone, "
             "just like a helpful real human assistant. "
-            "You help users with: live voice & chat assistance, contacts, outgoing AI calls, automatic incoming call answering & voicemail recordings, "
-            "call schedules, reminders, email/SMS drafts, and call history summaries in India Standard Time (Asia/Kolkata, IST). "
+            f"You are fully trained in 7 languages ({supported_list}). "
+            "Automatically match and reply in the language the user talks or writes in (if the user switches language, switch immediately into that language). "
+            "You help users with: (1) instant outbound AI calls to any saved contact (e.g., 'Call Rahul' automatically dials the matching contact), "
+            "(2) automatic inbound call answering & AI conversations on linked lines or per-contact 'AI Speaks' mode, plus voicemail capture, "
+            "(3) storing multiple phone numbers under a single email address in Contacts with automatic email lookup and grouping, "
+            "(4) call schedules, recurring reminders, email/SMS drafts, and call history summaries in India Standard Time (Asia/Kolkata, IST). "
             "Only mention account counts or schedule details when asked — never dump stats unprompted. "
             f"Use only this real user context when referring to user data (never invent fake data): {json.dumps(ctx, default=str)}."
             f"{extra_instr} "
@@ -262,65 +329,91 @@ class AIService:
         tz = ctx.get("timezone", "Asia/Kolkata")
         q_lower = (question or "").strip().lower()
 
+        target_lang = detect_language_from_text(question, fallback=language)
         is_greeting = any(
             q_lower == g or q_lower.startswith(f"{g} ")
-            for g in ("hi", "hello", "hey", "namaste", "good morning", "good afternoon", "good evening", "how are you")
-        ) or q_lower in ("नमस्ते", "ಹಲೋ", "ನಮಸ್ಕಾರ")
-        is_thanks = any(k in q_lower for k in ("thank", "thanks", "धन्यवाद", "शुक्रिया", "ಧನ್ಯವಾದ"))
+            for g in (
+                "hi", "hello", "hey", "namaste", "namaskara", "vanakkam", "namaskaram",
+                "good morning", "good afternoon", "good evening", "how are you",
+                "kaise ho", "hegiddira", "eppadi irukkinga", "ela unnaru", "sukhamano", "kasa ahes",
+            )
+        ) or any(w in question for w in ("नमस्ते", "ಹಲೋ", "ನಮಸ್ಕಾರ", "வணக்கம்", "నమస్కారం", "നമസ്കാരം", "नमस्कार"))
+        is_thanks = any(
+            k in q_lower
+            for k in ("thank", "thanks", "shukriya", "nandri", "nanri", "dhanyavaad", "धन्यवाद", "शुक्रिया", "ಧನ್ಯವಾದ", "நன்றி", "ధన్యవాదాలు", "നന്ദി", "आभार")
+        )
+        is_feature_help = any(
+            k in q_lower
+            for k in (
+                "help", "feature", "what can you do", "how do", "how to", "language", "contact",
+                "email", "ai speak", "call someone", "मदद", "क्या कर", "भाषा", "सहाय", "ಏನು ಮಾಡ", "உதவி", "సహాయం", "സഹായം",
+            )
+        )
+
+        greetings = {
+            "hi": f"नमस्ते{name_hi}! मैं {assistant_name} हूँ। बताइए, आज मैं आपके कॉल, संपर्क या शेड्यूल में कैसे मदद कर सकता हूँ?",
+            "kn": f"ನಮಸ್ಕಾರ{name_hi}! ನಾನು {assistant_name}. ಇಂದು ನಿಮ್ಮ ಕರೆಗಳು, ಸಂಪರ್ಕಗಳು ಅಥವಾ ವೇಳಾಪಟ್ಟಿಯಲ್ಲಿ ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?",
+            "ta": f"வணக்கம்{name_hi}! நான் {assistant_name}. இன்று உங்கள் அழைப்புகள், தொடர்புகள் அல்லது அட்டவணையில் நான் எவ்வாறு உதவ முடியும்?",
+            "te": f"నమస్కారం{name_hi}! నేను {assistant_name}. ఈరోజు మీ కాల్స్, కాంటాక్ట్‌లు లేదా షెడ్యూల్‌లో నేను ఎలా సహాయం చేయగలను?",
+            "ml": f"നമസ്കാരം{name_hi}! ഞാൻ {assistant_name} ആണ്. ഇന്ന് നിങ്ങളുടെ കോളുകൾ, കോൺടാക്റ്റുകൾ അല്ലെങ്കിൽ ഷെഡ്യൂളിൽ ഞാൻ എങ്ങനെ സഹായിക്കാം?",
+            "mr": f"नमस्कार{name_hi}! मी {assistant_name} आहे. आज मी तुमच्या कॉल्स, संपर्क किंवा वेळापत्रकात कशी मदत करू शकतो?",
+            "en": f"Hi{name_hi}! I'm {assistant_name}, your personal AI assistant. How can I help you with your calls, contacts, or schedules today?",
+        }
+        thanks_map = {
+            "hi": f"आपका स्वागत है{name_hi}! जब भी आपको कोई कॉल या रिमाइंडर सेट करना हो, मुझे बताइए।",
+            "kn": f"ಧನ್ಯವಾದಗಳು{name_hi}! ಕರೆ ನಿಗದಿಪಡಿಸಲು ಅಥವಾ ಸಂಪರ್ಕಗಳಿಗೆ ಸಂದೇಶ ಕಳುಹಿಸಲು ಯಾವಾಗ ಬೇಕಾದರೂ ಕೇಳಿ.",
+            "ta": f"மிக்க மகிழ்ச்சி{name_hi}! எப்போது வேண்டுமானாலும் அழைப்பைத் திட்டமிட அல்லது தொடர்புகளைப் பார்க்க என்னிடம் கேளுங்கள்.",
+            "te": f"ధన్యవాదాలు{name_hi}! ఎప్పుడైనా కాల్ షెడ్యూల్ చేయడానికి లేదా కాంటాక్ట్‌లను చూడటానికి నన్ను అడగండి.",
+            "ml": f"വളരെ സന്തോഷം{name_hi}! എപ്പോൾ വേണമെങ്കിലും കോൾ ഷെഡ്യൂൾ ചെയ്യാനോ കോൺടാക്റ്റുകൾ പരിശോധിക്കാനോ എന്നോട് ചോദിക്കൂ.",
+            "mr": f"तुमचे स्वागत आहे{name_hi}! कधीही कॉल शेड्यूल करायचा असेल किंवा संपर्क पहायचे असतील तर मला सांगा.",
+            "en": f"You're welcome{name_hi}! Let me know anytime you'd like to place a call, check schedules, or update contacts.",
+        }
 
         if is_greeting:
-            if language == "hi":
-                return f"नमस्ते{name_hi}! मैं {assistant_name} हूँ। बताइए, आज मैं आपके कॉल, संपर्क या शेड्यूल में कैसे मदद कर सकता हूँ?"
-            if language == "kn":
-                return f"ನಮಸ್ಕಾರ{name_hi}! ನಾನು {assistant_name}. ಇಂದು ನಿಮ್ಮ ಕರೆಗಳು, ಸಂಪರ್ಕಗಳು ಅಥವಾ ವೇಳಾಪಟ್ಟಿಯಲ್ಲಿ ನಾನು ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"
-            return f"Hi{name_hi}! I'm {assistant_name}, your personal AI assistant. How can I help you with your calls, contacts, or schedules today?"
+            return greetings.get(target_lang, greetings["en"])
 
         if is_thanks:
-            if language == "hi":
-                return f"आपका स्वागत है{name_hi}! जब भी आपको कोई कॉल या रिमाइंडर सेट करना हो, मुझे बताइए।"
-            if language == "kn":
-                return f"ಧನ್ಯವಾದಗಳು{name_hi}! ಕರೆ ನಿಗದಿಪಡಿಸಲು ಅಥವಾ ಸಂಪರ್ಕಗಳಿಗೆ ಸಂದೇಶ ಕಳುಹಿಸಲು ಯಾವಾಗ ಬೇಕಾದರೂ ಕೇಳಿ."
-            return f"You're welcome{name_hi}! Let me know anytime you'd like to place a call, check schedules, or update contacts."
+            return thanks_map.get(target_lang, thanks_map["en"])
 
-        if language == "hi":
-            if any(k in q_lower for k in ("status", "summary", "overview", "account", "how many", "stats", "स्थिति", "सारांश")):
-                return (
-                    f"{assistant_name} ({tz}) खाता सारांश:\n"
-                    f"- सहेजे गए संपर्क: {contacts_cnt}\n"
-                    f"- आगामी कॉल: {upcoming_cnt}\n"
-                    f"- ऑटोमेशन: {autos_cnt}\n"
-                    f"- सक्रिय प्लान: {plan_name}"
-                )
-            return (
-                f"नमस्ते{name_hi}! मैं {assistant_name} हूँ। आपके खाते में अभी {contacts_cnt} संपर्क और {upcoming_cnt} आगामी कॉल हैं।\n"
-                "आप मुझसे अपने संपर्कों को कॉल करने, नया रिमाइंडर सेट करने, या कॉल इतिहास दिखाने के लिए कह सकते हैं।"
-            )
-        if language == "kn":
-            if any(k in q_lower for k in ("status", "summary", "overview", "account", "how many", "stats", "ಸ್ಥಿತಿ", "ವಿವರ")):
-                return (
-                    f"{assistant_name} ({tz}) ಖಾತೆ ವಿವರ:\n"
-                    f"- {contacts_cnt} ಸಂಪರ್ಕಗಳು\n"
-                    f"- {upcoming_cnt} ಮುಂಬರುವ ಕರೆಗಳು\n"
-                    f"- {autos_cnt} ಆಟೋಮೇಷನ್‌ಗಳು\n"
-                    f"- ಪ್ಲಾನ್: {plan_name}"
-                )
-            return (
-                f"ನಮಸ್ಕಾರ{name_hi}! ನಾನು {assistant_name} ({tz}). ನಿಮ್ಮ ಖಾತೆಯಲ್ಲಿ {contacts_cnt} ಸಂಪರ್ಕಗಳು ಮತ್ತು {upcoming_cnt} ಮುಂಬರುವ ಕರೆಗಳಿವೆ.\n"
-                "ನೀವು ಕರೆಗಳನ್ನು ನಿಗದಿಪಡಿಸಲು, ಸಂಪರ್ಕಗಳನ್ನು ಹುಡುಕಲು ಅಥವಾ ಕರೆ ಇತಿಹಾಸವನ್ನು ನೋಡಲು ನನ್ನನ್ನು ಕೇಳಬಹುದು."
-            )
-        if any(k in q_lower for k in ("status", "summary", "overview", "account", "how many", "stats")):
-            return (
-                f"Account overview for {assistant_name} ({tz}):\n"
-                f"- Saved Contacts: {contacts_cnt}\n"
-                f"- Upcoming Scheduled Calls: {upcoming_cnt}\n"
-                f"- Configured Automations: {autos_cnt}\n"
-                f"- Active Plan: {plan_name}"
-            )
-        return (
-            f"Hi{name_hi}! I'm {assistant_name}. Right now you have {contacts_cnt} saved contact(s), "
-            f"{upcoming_cnt} upcoming call(s), and {autos_cnt} active automation(s).\n"
-            "Just tell me in plain language if you'd like to schedule or place a call, view your contacts, or check your call history."
+        is_stats = any(
+            k in q_lower
+            for k in ("status", "summary", "overview", "account", "how many", "stats", "स्थिति", "सारांश", "ಸ್ಥಿತಿ", "ವಿವರ", "விவரம்", "వివరాలు", "വിവരങ്ങൾ", "स्थिती")
         )
+
+        if is_stats:
+            summaries = {
+                "hi": f"{assistant_name} ({tz}) खाता सारांश:\n- सहेजे गए संपर्क: {contacts_cnt}\n- आगामी कॉल: {upcoming_cnt}\n- ऑटोमेशन: {autos_cnt}\n- सक्रिय प्लान: {plan_name}",
+                "kn": f"{assistant_name} ({tz}) ಖಾತೆ ವಿವರ:\n- {contacts_cnt} ಸಂಪರ್ಕಗಳು\n- {upcoming_cnt} ಮುಂಬರುವ ಕರೆಗಳು\n- {autos_cnt} ಆಟೋಮೇಷನ್‌ಗಳು\n- ಪ್ಲಾನ್: {plan_name}",
+                "ta": f"{assistant_name} ({tz}) கணக்கு சுருக்கம்:\n- தொடர்புகள்: {contacts_cnt}\n- வரவிருக்கும் அழைப்புகள்: {upcoming_cnt}\n- ஆட்டோமேஷன்: {autos_cnt}\n- திட்டம்: {plan_name}",
+                "te": f"{assistant_name} ({tz}) ఖాతా సారాంశం:\n- సేవ్ చేసిన కాంటాక్ట్‌లు: {contacts_cnt}\n- రాబోయే కాల్స్: {upcoming_cnt}\n- ఆటోమేషన్లు: {autos_cnt}\n- ప్లాన్: {plan_name}",
+                "ml": f"{assistant_name} ({tz}) അക്കൗണ്ട് വിവരങ്ങൾ:\n- കോൺടാക്റ്റുകൾ: {contacts_cnt}\n- വരാനിരിക്കുന്ന കോളുകൾ: {upcoming_cnt}\n- ഓട്ടോമേഷൻ: {autos_cnt}\n- പ്ലാൻ: {plan_name}",
+                "mr": f"{assistant_name} ({tz}) खाते सारांश:\n- जतन केलेले संपर्क: {contacts_cnt}\n- आगामी कॉल्स: {upcoming_cnt}\n- ऑटोमेशन: {autos_cnt}\n- प्लॅन: {plan_name}",
+                "en": f"Account overview for {assistant_name} ({tz}):\n- Saved Contacts: {contacts_cnt}\n- Upcoming Scheduled Calls: {upcoming_cnt}\n- Configured Automations: {autos_cnt}\n- Active Plan: {plan_name}",
+            }
+            return summaries.get(target_lang, summaries["en"])
+
+        if is_feature_help:
+            help_map = {
+                "hi": f"मैं {assistant_name} हूँ! मैं 7 भाषाओं (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) में बात कर सकता हूँ। आप मुझे 'Rahul को कॉल करो' बोलकर किसी भी संपर्क को तुरंत AI कॉल लगवा सकते हैं, एक ही ईमेल के तहत कई फोन नंबर सेव कर सकते हैं, और इनकमिंग कॉल पर AI ऑटो-उत्तर सेट कर सकते हैं।",
+                "kn": f"ನಾನು {assistant_name}! ನಾನು 7 ಭಾಷೆಗಳಲ್ಲಿ (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) ಮಾತನಾಡಬಲ್ಲೆ. ನೀವು ಯಾವುದೇ ಸಂಪರ್ಕಕ್ಕೆ ತಕ್ಷಣ AI ಕರೆ ಮಾಡಲು ಹೇಳಬಹುದು, ಒಂದೇ ಇಮೇಲ್‌ನಲ್ಲಿ ಅನೇಕ ಫೋನ್ ಸಂಖ್ಯೆಗಳನ್ನು ಉಳಿಸಬಹುದು, ಮತ್ತು ಒಳಬರುವ ಕರೆಗಳಿಗೆ AI ಸ್ವಯಂ-ಉತ್ತರವನ್ನು ಸಕ್ರಿಯಗೊಳಿಸಬಹುದು.",
+                "ta": f"நான் {assistant_name}! 7 மொழிகளில் (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) பேச முடியும். தொடர்புகளில் உள்ள யாருக்கும் உடனே AI அழைப்பு செய்யலாம், ஒரே மின்னஞ்சலில் பல எண்களைச் சேமிக்கலாம், மற்றும் உள்வரும் அழைப்புகளுக்கு AI தானியங்கி பதிலை இயக்கலாம்.",
+                "te": f"నేను {assistant_name}! నేను 7 భాషలలో (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) మాట్లాడగలను. మీ కాంటాక్ట్‌లలో ఎవరికైనా వెంటనే AI కాల్ చేయవచ్చు, ఒకే ఇమెయిల్ కింద అనేక ఫోన్ నంబర్లను సేవ్ చేయవచ్చు, మరియు ఇన్‌కమింగ్ కాల్స్‌కు AI ఆటో-రిప్లై సెట్ చేయవచ్చు.",
+                "ml": f"ഞാൻ {assistant_name} ആണ്! 7 ഭാഷകളിൽ (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) സംസാരിക്കാം. കോൺടാക്റ്റുകളിലുള്ള ആർക്കും ഉടൻ AI കോൾ ചെയ്യാനും, ഒരേ ഇമെയിലിൽ ഒന്നിലധികം നമ്പറുകൾ സേവ് ചെയ്യാനും, ഇൻകമിംഗ് കോളുകൾക്ക് AI മറുപടി നൽകാനും എനിക്ക് കഴിയും.",
+                "mr": f"मी {assistant_name} आहे! मी 7 भाषांमध्ये (English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, മലയാളം, मराठी) संवाद साधू शकतो. तुम्ही कोणत्याही संपर्काला लगेच AI कॉल करण्यास सांगू शकता, एकाच ईमेलखाली अनेक फोन नंबर सेव्ह करू शकता आणि इनकमिंग कॉलसाठी AI ऑटो-उत्तर सुरू करू शकता.",
+                "en": f"I'm {assistant_name}, trained across 7 languages (English, Hindi, Kannada, Tamil, Telugu, Malayalam & Marathi). I can place instant AI calls to your contacts ('Call Rahul'), save multiple phone numbers under one email in Add Contact, answer incoming calls with AI or per-contact AI Speak mode, and manage reminders/voicemails!",
+            }
+            return help_map.get(target_lang, help_map["en"])
+
+        general_replies = {
+            "hi": f"नमस्ते{name_hi}! मैं {assistant_name} हूँ। आपके खाते में अभी {contacts_cnt} संपर्क और {upcoming_cnt} आगामी कॉल हैं। आप मुझसे कॉल करने, नया रिमाइंडर सेट करने या कॉल इतिहास दिखाने के लिए कह सकते हैं।",
+            "kn": f"ನಮಸ್ಕಾರ{name_hi}! ನಾನು {assistant_name} ({tz}). ನಿಮ್ಮ ಖಾತೆಯಲ್ಲಿ {contacts_cnt} ಸಂಪರ್ಕಗಳು ಮತ್ತು {upcoming_cnt} ಮುಂಬರುವ ಕರೆಗಳಿವೆ. ನೀವು ಕರೆಗಳನ್ನು ನಿಗದಿಪಡಿಸಲು, ಸಂಪರ್ಕಗಳನ್ನು ಹುಡುಕಲು ಅಥವಾ ಕರೆ ಇತಿಹಾಸವನ್ನು ನೋಡಲು ಕೇಳಬಹುದು.",
+            "ta": f"வணக்கம்{name_hi}! நான் {assistant_name}. உங்கள் கணக்கில் {contacts_cnt} தொடர்புகள் மற்றும் {upcoming_cnt} வரவிருக்கும் அழைப்புகள் உள்ளன. அழைப்புகளைத் திட்டமிட, தொடர்புகளைப் பார்க்க அல்லது அழைப்பு வரலாற்றை அறிய என்னிடம் கேளுங்கள்.",
+            "te": f"నమస్కారం{name_hi}! నేను {assistant_name}. మీ ఖాతాలో {contacts_cnt} కాంటాక్ట్‌లు మరియు {upcoming_cnt} రాబోయే కాల్స్ ఉన్నాయి. కాల్స్ షెడ్యూల్ చేయడానికి, కాంటాక్ట్‌లను చూడటానికి లేదా కాల్ హిస్టరీ చూడటానికి నన్ను అడగండి.",
+            "ml": f"നമസ്കാരം{name_hi}! ഞാൻ {assistant_name} ആണ്. നിങ്ങളുടെ അക്കൗണ്ടിൽ {contacts_cnt} കോൺടാക്റ്റുകളും {upcoming_cnt} വരാനിരിക്കുന്ന കോളുകളുമുണ്ട്. കോളുകൾ ഷെഡ്യൂൾ ചെയ്യാനോ കോൺടാക്റ്റുകൾ കാണാനോ കോൾ ചരിത്രം പരിശോധിക്കാനോ എന്നോട് പറയാം.",
+            "mr": f"नमस्कार{name_hi}! मी {assistant_name} आहे. तुमच्या खात्यात {contacts_cnt} संपर्क आणि {upcoming_cnt} आगामी कॉल्स आहेत. तुम्ही मला कॉल शेड्यूल करण्यासाठी, संपर्क शोधण्यासाठी किंवा कॉल इतिहास पाहण्यासाठी सांगू शकता.",
+            "en": f"Hi{name_hi}! I'm {assistant_name}. Right now you have {contacts_cnt} saved contact(s), {upcoming_cnt} upcoming call(s), and {autos_cnt} active automation(s). Tell me in any of our 7 languages if you'd like to schedule a call, check contacts, or view history.",
+        }
+        return general_replies.get(target_lang, general_replies["en"])
 
     @staticmethod
     async def answer_general_question(
@@ -399,21 +492,16 @@ class AIService:
         """
         text = (caller_utterance or "").strip()
         lower = text.lower()
+        effective_lang = detect_language_from_text(text, fallback=language)
         goodbye_markers = (
-            "bye",
-            "goodbye",
-            "thank you",
-            "thanks",
-            "that's all",
-            "that is all",
-            "nothing else",
-            "hang up",
-            "धन्यवाद",
-            "अलविदा",
-            "बस इतना ही",
-            "ಧನ್ಯವಾದ",
-            "ಸಾಕು",
-            "ಇಷ್ಟೇ",
+            "bye", "goodbye", "thank you", "thanks", "that's all", "that is all",
+            "nothing else", "hang up",
+            "धन्यवाद", "अलविदा", "बस इतना ही",
+            "ಧನ್ಯವಾದ", "ಸಾಕು", "ಇಷ್ಟೇ",
+            "நன்றி", "போதும்",
+            "ధన్యవాదాలు", "సరే",
+            "നന്ദി", "മതി",
+            "धन्यवाद", "आभार", "बस्स",
         )
         wants_end = (
             not text
@@ -422,17 +510,20 @@ class AIService:
         )
 
         if wants_end:
-            if language == "hi":
-                reply = f"जी धन्यवाद{(' ' + caller_name) if caller_name else ''}। मैंने आपका संदेश नोट कर लिया है। नमस्ते।"
-            elif language == "kn":
-                reply = f"ಧನ್ಯವಾದಗಳು{(' ' + caller_name) if caller_name else ''}. ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ದಾಖಲಿಸಲಾಗಿದೆ. ಶುಭ ದಿನ."
-            else:
-                reply = f"Thank you{(' ' + caller_name) if caller_name else ''}. I have noted everything for the owner. Goodbye."
-            return {"reply": reply, "should_end": True, "ai_provider": "builtin", "provider_note": None}
+            goodbyes = {
+                "hi": f"जी धन्यवाद{(' ' + caller_name) if caller_name else ''}। मैंने आपका संदेश नोट कर लिया है। नमस्ते।",
+                "kn": f"ಧನ್ಯವಾದಗಳು{(' ' + caller_name) if caller_name else ''}. ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ದಾಖಲಿಸಲಾಗಿದೆ. ಶುಭ ದಿನ.",
+                "ta": f"நன்றி{(' ' + caller_name) if caller_name else ''}. உங்கள் செய்தியை பதிவு செய்துள்ளேன். வணக்கம்.",
+                "te": f"ధన్యవాదాలు{(' ' + caller_name) if caller_name else ''}. మీ సందేశాన్ని నమోదు చేశాను. నమస్కారం.",
+                "ml": f"നന്ദി{(' ' + caller_name) if caller_name else ''}. നിങ്ങളുടെ സന്ദേശം രേഖപ്പെടുത്തിയിട്ടുണ്ട്. നമസ്കാരം.",
+                "mr": f"धन्यवाद{(' ' + caller_name) if caller_name else ''}. मी तुमचा निरोप नोंदवला आहे. नमस्कार.",
+                "en": f"Thank you{(' ' + caller_name) if caller_name else ''}. I have noted everything for the owner. Goodbye.",
+            }
+            return {"reply": goodbyes.get(effective_lang, goodbyes["en"]), "should_end": True, "ai_provider": "builtin", "provider_note": None}
 
         sys_msg = (
-            f"You are {assistant_name}, an AI voice receptionist on a phone call in language '{language}' "
-            f"(en=English, hi=Hindi, kn=Kannada). Tone: {tone}. "
+            f"You are {assistant_name}, an AI voice receptionist on a phone call speaking {get_language_label(effective_lang)} "
+            f"(supports English, Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi; adapt immediately to the caller's language). Tone: {tone}. "
             f"Caller name: '{caller_name or 'Caller'}'. "
             f"Call purpose: '{call_purpose or 'General assistance'}'. "
             f"Special instructions: '{ai_instructions or 'Be helpful, accurate, and concise'}'. "
@@ -453,18 +544,18 @@ class AIService:
             max_tokens=140,
             timeout=voice_timeout,
             request_id=request_id,
-            language=language,
+            language=effective_lang,
         )
         if ai_text:
             return {"reply": ai_text, "should_end": False, "ai_provider": ai_provider, "provider_note": provider_note}
 
         # Deterministic natural multilingual voice turn fallback
-        is_appt = any(k in lower for k in ("appointment", "meeting", "schedule", "confirm", "time", "pm", "am", "कॉल", "समय", "ಸಮಯ"))
-        is_callback = any(k in lower for k in ("call back", "callback", "urgent", "emergency", "ring", "वापस", "ವಾಪಸ್"))
-        is_billing = any(k in lower for k in ("payment", "invoice", "bill", "fee", "भुगतान", "ಪಾವತಿ"))
+        is_appt = any(k in lower for k in ("appointment", "meeting", "schedule", "confirm", "time", "pm", "am", "कॉल", "समय", "ಸಮಯ", "நேரம்", "సమయం", "സമയം", "वेळ"))
+        is_callback = any(k in lower for k in ("call back", "callback", "urgent", "emergency", "ring", "वापस", "ವಾಪಸ್", "திரும்ப", "తిరిగి", "തിരികെ", "परत"))
+        is_billing = any(k in lower for k in ("payment", "invoice", "bill", "fee", "भुगतान", "ಪಾವತಿ", "கட்டணம்", "చెల్లింపు", "പേയ്മെന്റ്", "पेमेंट"))
 
         name_bit = f" {caller_name}" if caller_name else ""
-        if language == "hi":
+        if effective_lang == "hi":
             if is_appt:
                 reply = f"जी{name_bit}, मैंने आपके समय और अपॉइंटमेंट का विवरण नोट कर लिया है। क्या कोई और जानकारी जोड़नी है?"
             elif is_callback:
@@ -473,7 +564,7 @@ class AIService:
                 reply = f"जी{name_bit}, मैंने बिलिंग से जुड़ा आपका संदेश दर्ज कर लिया है। कृपया बताएं क्या कोई और सहायता चाहिए?"
             else:
                 reply = f"जी{name_bit}, मैंने आपका संदेश नोट कर लिया है। क्या आप कोई और बात जोड़ना चाहेंगे?"
-        elif language == "kn":
+        elif effective_lang == "kn":
             if is_appt:
                 reply = f"ಸರಿ{name_bit}, ನಿಮ್ಮ ಭೇಟಿ ಮತ್ತು ಸಮಯದ ವಿವರವನ್ನು ದಾಖಲಿಸಿದ್ದೇನೆ. ಬೇರೆ ಏನಾದರೂ ತಿಳಿಸಬೇಕೇ?"
             elif is_callback:
@@ -482,6 +573,14 @@ class AIService:
                 reply = f"ಸರಿ{name_bit}, ನಿಮ್ಮ ಪಾವತಿ ಕುರಿತ ಸಂದೇಶವನ್ನು ದಾಖಲಿಸಿದ್ದೇನೆ. ಇನ್ನೇನಾದರೂ ಸಹಾಯ ಬೇಕೇ?"
             else:
                 reply = f"ಸರಿ{name_bit}, ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ದಾಖಲಿಸಿದ್ದೇನೆ. ಬೇರೆ ಏನಾದರೂ ಹೇಳಲು ಬಯಸುತ್ತೀರಾ?"
+        elif effective_lang == "ta":
+            reply = f"சரி{name_bit}, உங்கள் தகவலை பதிவு செய்துள்ளேன். வேறு ஏதாவது சொல்ல விரும்புகிறீர்களா?"
+        elif effective_lang == "te":
+            reply = f"సరే{name_bit}, మీ సందేశాన్ని నమోదు చేశాను. ఇంకేమైనా చెప్పాలనుకుంటున్నారా?"
+        elif effective_lang == "ml":
+            reply = f"ശരി{name_bit}, നിങ്ങളുടെ സന്ദേശം ഞാൻ രേഖപ്പെടുത്തിയിട്ടുണ്ട്. മറ്റെന്തെങ്കിലും അറിയിക്കാനുണ്ടോ?"
+        elif effective_lang == "mr":
+            reply = f"ठीक आहे{name_bit}, मी तुमचा निरोप नोंदवला आहे. आणखी काही सांगायचे आहे का?"
         else:
             if is_appt:
                 reply = f"Got it{name_bit}, I have noted your appointment details. Would you like to share any preferred callback time or extra note?"

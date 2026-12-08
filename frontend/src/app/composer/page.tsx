@@ -22,13 +22,19 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import {
+  SUPPORTED_LANGUAGES,
+  getSpeechLocale,
+  normalizeLanguageCode,
+  type SupportedLanguageCode,
+} from "@/lib/languages";
 
 export default function ComposerPage() {
   const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
 
   const [prompt, setPrompt] = useState("");
-  const [targetLanguage, setTargetLanguage] = useState<"en" | "kn" | "hi">("en");
+  const [targetLanguage, setTargetLanguage] = useState<SupportedLanguageCode>("en");
   const [tone, setTone] = useState<"polite" | "formal" | "friendly" | "urgent">("polite");
   const [recipientName, setRecipientName] = useState("");
   const [selectedContactId, setSelectedContactId] = useState<number | "">("");
@@ -85,7 +91,7 @@ export default function ComposerPage() {
   };
 
   const handleGenerateAI = async (
-    overrideLanguage?: "en" | "kn" | "hi",
+    overrideLanguage?: SupportedLanguageCode,
     overrideTone?: "polite" | "formal" | "friendly" | "urgent"
   ) => {
     const activeIntent = (prompt || generatedContent).trim();
@@ -130,7 +136,7 @@ export default function ComposerPage() {
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       const utt = new SpeechSynthesisUtterance(textToSpeak);
-      utt.lang = targetLanguage === "kn" ? "kn-IN" : targetLanguage === "hi" ? "hi-IN" : "en-IN";
+      utt.lang = getSpeechLocale(targetLanguage);
       utt.pitch = selectedVoice === "female" ? 1.15 : 0.92;
       utt.rate = 1.0;
       utt.onend = () => setIsPlayingPreview(false);
@@ -199,7 +205,7 @@ export default function ComposerPage() {
           AI Message Assistant
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Compose polite, culturally nuanced voice call scripts in Kannada (ಕನ್ನಡ), Hindi (हिंदी), or English.
+          Compose polite, culturally nuanced voice call scripts across all 7 CallMate AI languages.
         </p>
       </div>
 
@@ -273,8 +279,8 @@ export default function ComposerPage() {
                     const c = contacts.find((item) => item.id === Number(val));
                     if (c) {
                       setRecipientName(c.name);
-                      if (c.preferred_language && ["en", "kn", "hi"].includes(c.preferred_language)) {
-                        setTargetLanguage(c.preferred_language);
+                      if (c.preferred_language) {
+                        setTargetLanguage(normalizeLanguageCode(c.preferred_language, "en"));
                       }
                     }
                   } else {
@@ -327,23 +333,19 @@ export default function ComposerPage() {
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
               Spoken Language
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { id: "kn", label: "ಕನ್ನಡ (Kannada)" },
-                { id: "en", label: "English (Indian)" },
-                { id: "hi", label: "हिंदी (Hindi)" }
-              ].map((lang) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {SUPPORTED_LANGUAGES.map((lang) => (
                 <button
-                  key={lang.id}
+                  key={lang.code}
                   type="button"
-                  onClick={() => setTargetLanguage(lang.id as any)}
+                  onClick={() => setTargetLanguage(lang.code)}
                   className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border ${
-                    targetLanguage === lang.id
+                    targetLanguage === lang.code
                       ? "bg-brand-600 text-white border-brand-500 shadow-glow"
                       : "bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-400"
                   }`}
                 >
-                  {lang.label}
+                  {lang.displayLabel}
                 </button>
               ))}
             </div>
@@ -363,7 +365,8 @@ export default function ComposerPage() {
             <button
               type="button"
               onClick={() => {
-                const nextLang = targetLanguage === "kn" ? "hi" : targetLanguage === "hi" ? "en" : "kn";
+                const idx = SUPPORTED_LANGUAGES.findIndex((l) => l.code === targetLanguage);
+                const nextLang = SUPPORTED_LANGUAGES[(idx + 1) % SUPPORTED_LANGUAGES.length].code;
                 setTargetLanguage(nextLang);
                 handleGenerateAI(nextLang);
               }}
@@ -387,7 +390,7 @@ export default function ComposerPage() {
                     AI Voice ({selectedVoice === "male" ? "Male" : "Female"})
                   </p>
                   <p className="text-[10px] text-slate-500">
-                    Calibrated for {targetLanguage === "kn" ? "Kannada" : targetLanguage === "hi" ? "Hindi" : "English"}
+                    Calibrated for {SUPPORTED_LANGUAGES.find((l) => l.code === targetLanguage)?.displayLabel || "English"}
                   </p>
                 </div>
               </div>

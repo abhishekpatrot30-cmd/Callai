@@ -3,12 +3,13 @@
 import React, { useEffect, useState } from "react";
 import { PhoneIncoming, Plus, Trash2, AlertCircle, CheckCircle2, ShieldCheck } from "lucide-react";
 import { api } from "@/lib/api";
+import type { SupportedLanguageCode } from "@/lib/languages";
 import type { InboundRoute } from "@/types/assistant";
 
 export default function InboundRouteCard({ onRoutesChanged }: { onRoutesChanged?: () => void }) {
   const [routes, setRoutes] = useState<InboundRoute[]>([]);
   const [phone, setPhone] = useState("");
-  const [language, setLanguage] = useState<"en" | "hi" | "kn">("en");
+  const [language, setLanguage] = useState<SupportedLanguageCode>("en");
   const [greetingEn, setGreetingEn] = useState("");
   const [handoffPhone, setHandoffPhone] = useState("");
   const [answerMode, setAnswerMode] = useState<"AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY">("AI_AFTER_RING");
@@ -138,12 +139,16 @@ export default function InboundRouteCard({ onRoutesChanged }: { onRoutesChanged?
           />
           <select
             value={language}
-            onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "kn")}
+            onChange={(e) => setLanguage(e.target.value as SupportedLanguageCode)}
             className="px-3.5 py-2 rounded-xl text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
           >
             <option value="en">English Greeting</option>
             <option value="hi">Hindi Greeting</option>
             <option value="kn">Kannada Greeting</option>
+            <option value="ta">Tamil Greeting</option>
+            <option value="te">Telugu Greeting</option>
+            <option value="ml">Malayalam Greeting</option>
+            <option value="mr">Marathi Greeting</option>
           </select>
           <input
             type="text"

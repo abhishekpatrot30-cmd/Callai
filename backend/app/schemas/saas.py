@@ -3,13 +3,14 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.app.core.languages import LANGUAGE_PATTERN
 from backend.app.schemas.automation import validate_iana_timezone
 
 
 class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     mode: str = Field(default="business", pattern="^(personal|business)$")
-    default_language: str = Field(default="en", pattern="^(en|hi|kn)$")
+    default_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
 
     @field_validator("timezone")

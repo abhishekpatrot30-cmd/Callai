@@ -68,9 +68,8 @@ export function formatTimeInputInTz(dateInput: Date | string, timeZone: string):
   }
 }
 
+import { getSpeechLocale } from "./languages";
+
 export function getSpeechLangTag(language?: string | null): string {
-  const lang = (language || "en").toLowerCase();
-  if (lang === "kn") return "kn-IN";
-  if (lang === "hi") return "hi-IN";
-  return "en-IN";
+  return getSpeechLocale(language);
 }

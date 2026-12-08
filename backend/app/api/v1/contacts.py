@@ -80,6 +80,7 @@ async def attach_shared_profiles_if_consented(
             relationship_type=c.relationship_type or "personal",
             relationship=c.relationship_type or "personal",
             preferred_language=c.preferred_language or "en",
+            inbound_handling=getattr(c, "inbound_handling", None) or "default",
             created_at=c.created_at,
             updated_at=c.updated_at,
             shared_profile=shared_info
@@ -101,6 +102,54 @@ async def get_contacts_count(
     )
     total = res.scalar() or 0
     return {"total": total}
+
+@router.get("/by-email")
+async def list_contacts_by_email(
+    email: str = Query(..., description="Email address to find all linked contacts and phone numbers"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Returns all phone numbers / contact entries saved under the given email in the current user's directory,
+    along with explicitly consented (or same-account) CallMate user profile details for auto-display.
+    """
+    clean_email = email.strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a valid email address.",
+        )
+
+    res = await db.execute(
+        select(Contact)
+        .where(
+            Contact.user_id == current_user.id,
+            func.lower(Contact.email) == clean_email,
+        )
+        .order_by(Contact.created_at.desc())
+    )
+    owned_contacts = await attach_shared_profiles_if_consented(res.scalars().all(), db)
+
+    shared_user = None
+    user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
+    matched_user = user_res.scalars().first()
+    if matched_user and (
+        matched_user.id == current_user.id or bool(matched_user.allow_profile_sharing)
+    ):
+        shared_user = {
+            "full_name": matched_user.full_name,
+            "email": matched_user.email,
+            "phone": matched_user.phone,
+            "preferred_language": matched_user.preferred_language or "en",
+            "is_same_account": matched_user.id == current_user.id,
+        }
+
+    return {
+        "email": clean_email,
+        "total": len(owned_contacts),
+        "contacts": owned_contacts,
+        "shared_user": shared_user,
+    }
 
 @router.get("", response_model=List[ContactResponse])
 async def list_contacts(
@@ -207,6 +256,7 @@ async def create_contact(
         city=contact_in.city,
         zip_code=contact_in.zip_code,
         preferred_language=contact_in.preferred_language,
+        inbound_handling=contact_in.inbound_handling or "default",
         notes=contact_in.notes,
         private_contact=contact_in.private_contact
     )
@@ -258,6 +308,7 @@ async def bulk_import_contacts(
             city=c_in.city,
             zip_code=c_in.zip_code,
             preferred_language=c_in.preferred_language,
+            inbound_handling=c_in.inbound_handling or "default",
             notes=c_in.notes,
             private_contact=c_in.private_contact
         )
@@ -389,6 +440,8 @@ async def update_contact(
         contact.zip_code = contact_in.zip_code
     if contact_in.preferred_language is not None:
         contact.preferred_language = contact_in.preferred_language
+    if contact_in.inbound_handling is not None:
+        contact.inbound_handling = contact_in.inbound_handling
     if contact_in.notes is not None:
         contact.notes = contact_in.notes
     if contact_in.private_contact is not None:

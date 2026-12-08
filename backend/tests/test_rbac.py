@@ -37,13 +37,13 @@ async def test_rbac_and_admin_security(client: AsyncClient, db_session: AsyncSes
         await client.get("/api/v1/admin/metrics", headers={"Authorization": f"Bearer {user_token}"})
     ).status_code == 404
 
+    # Account with legacy SUPERADMIN role signs in as a normal user; admin routes stay disabled (404)
     admin_login = await client.post("/api/v1/auth/login", json={
         "email": "superadmin.test@callmate.ai",
         "password": "SuperSecureAdmin123!",
     })
+    assert admin_login.status_code == 200
     admin_token = admin_login.json()["access_token"]
-
-    # Administrative routes remain disabled even with SUPERADMIN role
     assert (
         await client.get("/api/v1/admin/metrics", headers={"Authorization": f"Bearer {admin_token}"})
     ).status_code == 404

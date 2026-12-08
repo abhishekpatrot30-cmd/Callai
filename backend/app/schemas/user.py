@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from backend.app.core.languages import LANGUAGE_PATTERN
 from backend.app.models.user import UserRole, UserStatus
 
 class UserResponse(BaseModel):
@@ -29,7 +30,7 @@ class UserResponse(BaseModel):
 class UserProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=255)
     phone: Optional[str] = None
-    preferred_language: Optional[str] = Field(None, pattern="^(en|hi|kn)$")
+    preferred_language: Optional[str] = Field(None, pattern=LANGUAGE_PATTERN)
     preferred_voice: Optional[str] = Field(None, max_length=64)
     timezone: Optional[str] = None
     notification_preferences: Optional[str] = None

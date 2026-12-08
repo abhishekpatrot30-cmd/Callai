@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { SUPPORTED_LANGUAGES, normalizeLanguageCode, type SupportedLanguageCode } from "@/lib/languages";
 import { useAuth } from "@/lib/auth-context";
 import { formatDateInputInTz, zonedDateTimeToUtcIso } from "@/lib/timezone";
 import type { Automation, AutomationCreatePayload, AutomationFrequency } from "@/types/automation";
@@ -43,7 +44,7 @@ export default function AutomationForm({ onSuccess }: AutomationFormProps) {
   const [selectedMessageId, setSelectedMessageId] = useState<number | "">("");
   const [audioMode, setAudioMode] = useState<"ai_voice" | "my_recording">("ai_voice");
   const [selectedAudioId, setSelectedAudioId] = useState<number | "">("");
-  const [language, setLanguage] = useState<"en" | "hi" | "kn">("en");
+  const [language, setLanguage] = useState<SupportedLanguageCode>("en");
   const [voiceIdentifier, setVoiceIdentifier] = useState("alloy");
 
   // Schedule & Retry
@@ -330,10 +331,8 @@ export default function AutomationForm({ onSuccess }: AutomationFormProps) {
           onSelectContact={(cid) => {
             setSelectedContactId(cid);
             const c = contacts.find((item) => item.id === cid);
-            const pref = (c?.preferred_language || "").toLowerCase();
-            if (pref === "en" || pref === "hi" || pref === "kn") {
-              setLanguage(pref);
-            }
+            const pref = normalizeLanguageCode(c?.preferred_language);
+            setLanguage(pref);
           }}
           consentStatus={activeConsentStatus}
           isUpdatingConsent={isUpdatingConsent}
@@ -343,19 +342,10 @@ export default function AutomationForm({ onSuccess }: AutomationFormProps) {
 
         {/* Message Template */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-purple-500" />
-              <span>Call Message Script</span>
-            </label>
-            <Link
-              href="/composer"
-              className="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Create in AI Composer</span>
-            </Link>
-          </div>
+          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-purple-500" />
+            <span>Call Message Script</span>
+          </label>
 
           <select
             aria-label="Select call message template"
@@ -389,17 +379,19 @@ export default function AutomationForm({ onSuccess }: AutomationFormProps) {
             <div>
               <label className="text-[11px] font-semibold text-slate-500 flex items-center gap-1 mb-1">
                 <Languages className="w-3 h-3" />
-                <span>Language (EN / HI / KN)</span>
+                <span>Language</span>
               </label>
               <select
                 aria-label="Select automation language"
                 value={language}
-                onChange={(e) => setLanguage(e.target.value as "en" | "hi" | "kn")}
+                onChange={(e) => setLanguage(e.target.value as SupportedLanguageCode)}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
               >
-                <option value="en">English (en-IN)</option>
-                <option value="hi">हिंदी — Hindi (hi-IN)</option>
-                <option value="kn">ಕನ್ನಡ — Kannada (kn-IN)</option>
+                {SUPPORTED_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.displayLabel}
+                  </option>
+                ))}
               </select>
             </div>
 

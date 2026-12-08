@@ -179,11 +179,14 @@ app.include_router(usage_router, prefix=f"{api_v1}/usage", tags=["Usage Accounti
 @app.get("/health", tags=["System Health"])
 @app.get(f"{api_v1}/health", tags=["System Health"])
 async def health_check():
+    from_num = (settings.TELEPHONY_FROM_NUMBER or "").strip()
+    is_real_twilio_num = bool(from_num and from_num != "+918000000000")
     return {
         "status": "healthy",
         "app": settings.APP_NAME,
         "environment": settings.APP_ENV,
-        "telephony_provider": settings.TELEPHONY_PROVIDER
+        "telephony_provider": settings.TELEPHONY_PROVIDER,
+        "telephony_from_number": from_num if is_real_twilio_num else None,
     }
 
 
