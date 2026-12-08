@@ -57,9 +57,11 @@ const nextConfig: NextConfig = {
   async rewrites() {
     const rawBackend = (
       process.env.BACKEND_URL ||
+      process.env.BACKEND_PUBLIC_URL ||
       process.env.NEXT_PUBLIC_BACKEND_URL ||
       process.env.RENDER_BACKEND_URL ||
-      (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/api\/v1\/?$/, "")
+      process.env.API_URL ||
+      (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/api(\/v1)?\/?$/, "")
     )
       .trim()
       .replace(/\/+$/, "");

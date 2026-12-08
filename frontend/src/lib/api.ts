@@ -1,20 +1,26 @@
+function normalizeApiUrl(raw: string): string {
+  const clean = raw.trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  if (clean.startsWith("http://") || clean.startsWith("https://")) {
+    if (clean.endsWith("/api/v1")) return clean;
+    if (clean.endsWith("/api")) return `${clean}/v1`;
+    return `${clean}/api/v1`;
+  }
+  return clean;
+}
+
 function resolveApiBase(): string {
-  const publicUrl = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/+$/, "");
-  if (publicUrl) {
-    if (publicUrl.startsWith("http://") || publicUrl.startsWith("https://")) {
-      return publicUrl.endsWith("/api/v1") ? publicUrl : `${publicUrl}/api/v1`;
-    }
-    return publicUrl;
-  }
-  const publicBackend = (process.env.NEXT_PUBLIC_BACKEND_URL || "").trim().replace(/\/+$/, "");
-  if (publicBackend) {
-    return publicBackend.endsWith("/api/v1") ? publicBackend : `${publicBackend}/api/v1`;
-  }
+  const publicUrl = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL || "");
+  if (publicUrl) return publicUrl;
+  const publicBackend = normalizeApiUrl(process.env.NEXT_PUBLIC_BACKEND_URL || "");
+  if (publicBackend) return publicBackend;
   if (typeof window !== "undefined") {
     return "/api/v1";
   }
-  const serverBackend = (process.env.BACKEND_URL || "http://127.0.0.1:8000").trim().replace(/\/+$/, "");
-  return serverBackend.endsWith("/api/v1") ? serverBackend : `${serverBackend}/api/v1`;
+  const serverBackend = normalizeApiUrl(
+    process.env.BACKEND_URL || process.env.BACKEND_PUBLIC_URL || "http://127.0.0.1:8000"
+  );
+  return serverBackend || "http://127.0.0.1:8000/api/v1";
 }
 
 const API_BASE = resolveApiBase();
