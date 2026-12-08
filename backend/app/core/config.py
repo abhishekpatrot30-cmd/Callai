@@ -129,10 +129,18 @@ class Settings(BaseSettings):
     def resolve_sqlite_path(cls, value: str) -> str:
         if not isinstance(value, str) or not value.strip():
             return f"sqlite+aiosqlite:///{(BACKEND_DIR / 'callmate.db').as_posix()}"
-        if value.startswith("sqlite+aiosqlite:///./"):
-            rel_path = value.replace("sqlite+aiosqlite:///./", "", 1)
+        trimmed = value.strip()
+        if trimmed.startswith("postgres://"):
+            return "postgresql+asyncpg://" + trimmed[len("postgres://"):]
+        if trimmed.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + trimmed[len("postgresql://"):]
+        if trimmed.startswith("sqlite:///./"):
+            rel_path = trimmed.replace("sqlite:///./", "", 1)
             return f"sqlite+aiosqlite:///{(BACKEND_DIR / rel_path).as_posix()}"
-        return value
+        if trimmed.startswith("sqlite+aiosqlite:///./"):
+            rel_path = trimmed.replace("sqlite+aiosqlite:///./", "", 1)
+            return f"sqlite+aiosqlite:///{(BACKEND_DIR / rel_path).as_posix()}"
+        return trimmed
 
     @field_validator("STORAGE_DIR", mode="before")
     @classmethod
@@ -144,7 +152,7 @@ class Settings(BaseSettings):
         return value
     
     model_config = SettingsConfigDict(
-        env_file=str(BACKEND_DIR / ".env"),
+        env_file=(str(BACKEND_DIR.parent / ".env"), str(BACKEND_DIR / ".env")),
         extra="ignore"
     )
 

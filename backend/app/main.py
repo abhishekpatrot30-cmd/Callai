@@ -107,10 +107,18 @@ if settings.FORCE_HTTPS and not os.environ.get("PYTEST_CURRENT_TEST"):
 
 if _is_prod and not os.environ.get("PYTEST_CURRENT_TEST"):
     _host_candidates = set(settings.ALLOWED_HOSTS)
-    for _u in (settings.FRONTEND_URL, settings.BACKEND_PUBLIC_URL, *settings.BACKEND_CORS_ORIGINS):
+    for _u in (
+        settings.FRONTEND_URL,
+        settings.BACKEND_PUBLIC_URL,
+        os.getenv("RENDER_EXTERNAL_URL", ""),
+        *settings.BACKEND_CORS_ORIGINS,
+    ):
         _parsed = urlparse(_u or "")
         if _parsed.hostname:
             _host_candidates.add(_parsed.hostname)
+    _render_host = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip()
+    if _render_host:
+        _host_candidates.add(_render_host)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(_host_candidates))
 
 @app.exception_handler(AIInvalidInputError)
@@ -175,6 +183,15 @@ app.include_router(notifications_router, prefix=f"{api_v1}/notifications", tags=
 app.include_router(workspaces_router, prefix=f"{api_v1}/workspaces", tags=["Workspaces"])
 app.include_router(subscriptions_router, prefix=f"{api_v1}/subscriptions", tags=["Subscriptions"])
 app.include_router(usage_router, prefix=f"{api_v1}/usage", tags=["Usage Accounting"])
+
+@app.get("/", include_in_schema=False)
+async def root_status():
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "health": "/health",
+    }
+
 
 @app.get("/health", tags=["System Health"])
 @app.get(f"{api_v1}/health", tags=["System Health"])
