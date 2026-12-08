@@ -86,27 +86,17 @@ async def upload_audio_recording(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    # Validate mime type
-    valid_mimes = ["audio/wav", "audio/mpeg", "audio/mp3", "audio/webm", "audio/ogg", "audio/x-m4a"]
-    if file.content_type not in valid_mimes:
-        # Accept webm or wav from browser recorder
-        if not file.filename.endswith((".wav", ".mp3", ".webm", ".m4a")):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported audio format: {file.content_type}. Please upload WAV, MP3, or WebM audio."
-            )
-            
     content = await file.read()
-    if len(content) > 15 * 1024 * 1024: # 15 MB limit
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Audio file exceeds 15MB limit"
-        )
+    safe_ext, safe_mime = StorageService.validate_audio_upload(
+        filename=file.filename,
+        content_type=file.content_type,
+        content=content,
+    )
 
     from backend.app.services.billing_service import check_entitlement, record_usage
     await check_entitlement(db, user_id=current_user.id, metric_type="storage_bytes", additional_quantity=float(len(content)))
 
-    stored_path = await StorageService.save_audio_file(content, file.filename or "recording.wav")
+    stored_path = await StorageService.save_audio_file(content, f"recording{safe_ext}")
     
     asset = AudioAsset(
         user_id=current_user.id,
@@ -114,7 +104,7 @@ async def upload_audio_recording(
         file_path=stored_path,
         file_size_bytes=len(content),
         duration_seconds=round(len(content) / 32000.0, 1), # Approximate
-        mime_type=file.content_type or "audio/wav",
+        mime_type=safe_mime,
         is_synthetic_ai=not is_user_recording,
         is_user_recording=is_user_recording
     )
@@ -184,10 +174,20 @@ async def stream_audio_file(
         select(AudioAsset).where(AudioAsset.id == asset_id, AudioAsset.user_id == current_user.id)
     )
     asset = res.scalars().first()
-    if not asset or not os.path.exists(asset.file_path):
+    if not asset or not asset.file_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio file not found")
-        
-    return FileResponse(asset.file_path, media_type=asset.mime_type)
+
+    safe_path = StorageService.resolve_safe_audio_path(asset.file_path)
+    if not safe_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio file not found")
+
+    mime = (asset.mime_type or "").split(";")[0].strip().lower()
+    safe_media_type = mime if mime.startswith("audio/") or mime == "video/webm" else "application/octet-stream"
+    return FileResponse(
+        str(safe_path),
+        media_type=safe_media_type,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 @router.delete("/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_audio_asset(
@@ -201,11 +201,13 @@ async def delete_audio_asset(
     asset = res.scalars().first()
     if not asset:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio asset not found")
-        
-    if os.path.exists(asset.file_path):
+
+    if asset.file_path:
         try:
-            os.remove(asset.file_path)
-        except OSError:
+            safe_path = StorageService.resolve_safe_audio_path(asset.file_path)
+            if safe_path.exists():
+                os.remove(safe_path)
+        except (HTTPException, OSError):
             pass
             
     await db.delete(asset)

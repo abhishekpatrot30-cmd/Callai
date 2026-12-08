@@ -13,6 +13,8 @@ from backend.app.models.automation import AutomationJob
 from backend.app.models.call import CallSchedule, CallLog, CallStatus
 from backend.app.models.consent import ConsentRecord
 from backend.app.models.telephony import CallAttempt
+from backend.app.services.consent_service import is_outbound_consent_revoked
+from backend.app.services.notification_service import create_notification
 from backend.app.services.telephony_service import TelephonyService
 
 logger = logging.getLogger(__name__)
@@ -31,23 +33,12 @@ async def _is_consent_revoked(
     phone_number: str,
 ) -> bool:
     """Checks whether the latest outbound AI call consent record for this recipient is REVOKED."""
-    filters = [
-        ConsentRecord.user_id == user_id,
-        ConsentRecord.consent_type == "OUTBOUND_AI_CALL",
-    ]
-    if contact_id:
-        filters.append(or_(ConsentRecord.contact_id == contact_id, ConsentRecord.phone_number == phone_number))
-    else:
-        filters.append(ConsentRecord.phone_number == phone_number)
-
-    res = await db.execute(
-        select(ConsentRecord)
-        .where(*filters)
-        .order_by(ConsentRecord.id.desc())
-        .limit(1)
+    return await is_outbound_consent_revoked(
+        db,
+        user_id=user_id,
+        contact_id=contact_id,
+        phone_number=phone_number,
     )
-    latest = res.scalars().first()
-    return bool(latest and (latest.status or "").upper() == "REVOKED")
 
 
 async def _process_due_scheduled_calls_with_session(db: AsyncSession) -> int:
@@ -251,6 +242,16 @@ async def _process_due_scheduled_calls_with_session(db: AsyncSession) -> int:
                 logger.info(
                     f"Scheduled call {call.id} completed via mock telephony ({call.telephony_session_id})."
                 )
+                await create_notification(
+                    db,
+                    user_id=call.user_id,
+                    notif_type="CALL_COMPLETED",
+                    title=f"Call completed: {recipient_name}",
+                    message=f"Simulated call in {(call.language or 'en').upper()} finished ({est_duration:.0f}s).",
+                    reference_type="CALL_SCHEDULE",
+                    reference_id=str(call.id),
+                    commit=False,
+                )
             else:
                 call.status = CallStatus.IN_PROGRESS
                 attempt.status = "IN_PROGRESS"
@@ -299,6 +300,16 @@ async def _process_due_scheduled_calls_with_session(db: AsyncSession) -> int:
                         )
                     )
                 logger.warning(f"Scheduled call {call.id} permanently failed dispatch: {error_msg}")
+                await create_notification(
+                    db,
+                    user_id=call.user_id,
+                    notif_type="CALL_FAILED",
+                    title=f"Call failed: {recipient_name}",
+                    message=f"Call dispatch failed: {error_msg}",
+                    reference_type="CALL_SCHEDULE",
+                    reference_id=str(call.id),
+                    commit=False,
+                )
 
         await db.commit()
 

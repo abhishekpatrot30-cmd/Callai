@@ -1,7 +1,10 @@
-# Environment & Secrets
+# Environment, Certificates & Secrets
 .env
 *.env.local
 *.env.*.local
+certs/
+*.pem
+*.key
 
 # Python
 __pycache__/

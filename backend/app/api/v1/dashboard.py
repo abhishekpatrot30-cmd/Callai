@@ -105,7 +105,7 @@ async def fetch_upcoming_calls(db: AsyncSession, user_id: int, limit: int = 10) 
         if s.message and s.message.content:
             m_preview = (s.message.content[:75] + "...") if len(s.message.content) > 75 else s.message.content
         else:
-            m_preview = "Voice message reminder"
+            m_preview = None
             
         items.append(
             UpcomingCallItem(

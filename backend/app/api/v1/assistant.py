@@ -1,14 +1,19 @@
+import json
 import uuid
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from backend.app.api.deps import get_current_user
 from backend.app.core.database import get_db
+from backend.app.models.assistant import Conversation, ConversationMessage
 from backend.app.models.audio import AudioAsset
-from backend.app.models.assistant import Conversation
+from backend.app.models.automation import Automation
+from backend.app.models.call import CallSchedule, CallStatus
+from backend.app.models.contact import Contact
 from backend.app.models.intelligence import InboundRoute, MessageDispatch
 from backend.app.models.user import User
 from backend.app.schemas.contact import normalize_phone_number
@@ -27,15 +32,20 @@ from backend.app.schemas.intelligence import (
     AssistantMemoryResponse,
     AssistantMemoryUpdate,
     InboundRouteCreate,
+    InboundRouteUpdate,
     InboundRouteResponse,
     MessageDispatchResponse,
 )
 from backend.app.services.assistant_service import (
-    _msg_to_response,
     confirm_assistant_action,
     get_or_create_user_preference,
     handle_assistant_command,
     update_user_preference,
+)
+from backend.app.services.conversation_service import (
+    delete_user_conversation,
+    get_user_conversation_detail,
+    list_user_conversations,
 )
 from backend.app.services.memory_service import (
     create_user_memory,
@@ -43,6 +53,7 @@ from backend.app.services.memory_service import (
     list_user_memories,
     update_user_memory,
 )
+from backend.app.services.ai_service import AIService
 from backend.app.services.intent_service import IntentService
 from backend.app.services.speech_service import SpeechService
 from backend.app.services.storage_service import StorageService
@@ -93,6 +104,208 @@ async def process_assistant_command(
         reference_id=str(res.assistant_message.id),
     )
     return res
+
+
+@router.post("/command/stream")
+async def stream_assistant_command(
+    payload: AssistantCommandRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    SSE streaming companion to /assistant/command.
+    Preserves auth, tenant isolation, conversation history, usage billing, and confirmation gates,
+    while preventing duplicate responses if a provider fails after yielding tokens.
+    """
+    from sqlalchemy import func
+    from backend.app.services.billing_service import check_entitlement, get_or_create_user_subscription, record_usage
+
+    pref = await get_or_create_user_preference(db, current_user)
+    tz = payload.timezone or pref.timezone or current_user.timezone or "Asia/Kolkata"
+    lang = payload.language or pref.preferred_language or current_user.preferred_language or "en"
+
+    clean_msg = (payload.message or "").strip()
+    if not clean_msg:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty.")
+
+    est_tokens = float(max(20, len(clean_msg) // 3))
+    await check_entitlement(db, user_id=current_user.id, metric_type="ai_tokens", additional_quantity=est_tokens)
+
+    parsed = await IntentService.parse_command(clean_msg, user_language=lang, timezone_name=tz)
+    if parsed.intent != "GENERAL_HELP":
+        res = await handle_assistant_command(db, current_user, payload, parsed)
+        total_tokens = float(max(30, (len(clean_msg) + len(res.assistant_message.content)) // 3))
+        await record_usage(
+            db,
+            user_id=current_user.id,
+            metric_type="ai_tokens",
+            quantity=total_tokens,
+            reference_type="CONVERSATION_MESSAGE",
+            reference_id=str(res.assistant_message.id),
+        )
+
+        async def _single_action_stream():
+            yield f"data: {json.dumps({'type': 'chunk', 'delta': res.assistant_message.content})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'response': res.model_dump(mode='json')})}\n\n"
+
+        return StreamingResponse(_single_action_stream(), media_type="text/event-stream")
+
+    effective_lang = parsed.target_language or lang
+    if payload.conversation_id:
+        c_res = await db.execute(
+            select(Conversation).where(
+                Conversation.id == payload.conversation_id,
+                Conversation.user_id == current_user.id,
+            )
+        )
+        conv = c_res.scalars().first()
+        if not conv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    else:
+        conv = Conversation(
+            user_id=current_user.id,
+            title=clean_msg[:80],
+            language=effective_lang,
+            channel="web",
+        )
+        db.add(conv)
+        await db.flush()
+
+    hist_res = await db.execute(
+        select(ConversationMessage)
+        .where(
+            ConversationMessage.conversation_id == conv.id,
+            ConversationMessage.user_id == current_user.id,
+        )
+        .order_by(ConversationMessage.created_at.desc())
+        .limit(8)
+    )
+    history_turns = [
+        {"role": m.role, "content": m.content}
+        for m in reversed(hist_res.scalars().all())
+        if m.role in ("user", "assistant") and (m.content or "").strip()
+    ]
+
+    contacts_cnt = int((await db.execute(select(func.count(Contact.id)).where(Contact.user_id == current_user.id))).scalar() or 0)
+    upcoming_cnt = int(
+        (
+            await db.execute(
+                select(func.count(CallSchedule.id)).where(
+                    CallSchedule.user_id == current_user.id,
+                    CallSchedule.status.in_([CallStatus.SCHEDULED, CallStatus.QUEUED, CallStatus.INITIATING]),
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    autos_cnt = int((await db.execute(select(func.count(Automation.id)).where(Automation.user_id == current_user.id))).scalar() or 0)
+    contact_names = (
+        await db.execute(
+            select(Contact.name).where(Contact.user_id == current_user.id).order_by(Contact.created_at.desc()).limit(8)
+        )
+    ).scalars().all()
+    sub = await get_or_create_user_subscription(db, current_user.id)
+    user_context = {
+        "user_name": (current_user.full_name or "").split()[0] if current_user.full_name else "",
+        "contacts_count": contacts_cnt,
+        "saved_contact_names": [n for n in contact_names if n],
+        "upcoming_calls_count": upcoming_cnt,
+        "automations_count": autos_cnt,
+        "plan_name": sub.plan.name if sub and sub.plan else "Free Starter",
+        "preferred_language": pref.preferred_language,
+        "timezone": tz,
+        "custom_instructions": pref.custom_instructions or "",
+    }
+
+    user_msg = ConversationMessage(
+        conversation_id=conv.id,
+        user_id=current_user.id,
+        role="user",
+        content=clean_msg,
+        language=parsed.language,
+        intent_name=parsed.intent,
+        action_status="NONE",
+    )
+    db.add(user_msg)
+    await db.flush()
+
+    llm_messages = AIService.build_general_question_messages(
+        clean_msg,
+        language=effective_lang,
+        assistant_name=pref.assistant_name,
+        tone=pref.communication_style or "polite",
+        user_context=user_context,
+        history_turns=history_turns,
+    )
+
+    async def _sse_generator():
+        chunks: List[str] = []
+        active_provider = "builtin"
+        stream_notice: Optional[str] = None
+        try:
+            async for chunk in AIService.stream_chat(
+                llm_messages,
+                temperature=0.4,
+                max_tokens=350,
+                request_id=str(user_msg.id),
+                language=effective_lang,
+            ):
+                active_provider = chunk.provider
+                if chunk.delta:
+                    chunks.append(chunk.delta)
+                    yield f"data: {json.dumps({'type': 'chunk', 'delta': chunk.delta, 'provider': active_provider})}\n\n"
+        except Exception:
+            if not chunks:
+                stream_notice = "Live provider stream unavailable; switched to built-in multilingual engine."
+
+        full_text = "".join(chunks).strip()
+        if not full_text:
+            active_provider = "builtin"
+            full_text = AIService.build_builtin_general_answer(
+                clean_msg,
+                language=effective_lang,
+                assistant_name=pref.assistant_name,
+                user_context=user_context,
+            )
+            yield f"data: {json.dumps({'type': 'chunk', 'delta': full_text, 'provider': 'builtin'})}\n\n"
+
+        assistant_msg = ConversationMessage(
+            conversation_id=conv.id,
+            user_id=current_user.id,
+            role="assistant",
+            content=full_text,
+            language=effective_lang,
+            intent_name=parsed.intent,
+            structured_action_json=json.dumps({
+                "action_type": "HELP",
+                "status": "COMPLETED",
+                "language": effective_lang,
+                "timezone": tz,
+                "data": {
+                    "ai_provider": active_provider,
+                    **({"ai_notice": stream_notice} if stream_notice else {}),
+                },
+            }),
+            action_status="COMPLETED",
+        )
+        conv.language = effective_lang
+        conv.updated_at = datetime.now(timezone.utc)
+        db.add(assistant_msg)
+        await db.commit()
+        await db.refresh(assistant_msg)
+
+        total_tokens = float(max(30, (len(clean_msg) + len(full_text)) // 3))
+        await record_usage(
+            db,
+            user_id=current_user.id,
+            metric_type="ai_tokens",
+            quantity=total_tokens,
+            reference_type="CONVERSATION_MESSAGE",
+            reference_id=str(assistant_msg.id),
+        )
+        yield f"data: {json.dumps({'type': 'done', 'conversation_id': str(conv.id), 'message_id': str(assistant_msg.id), 'ai_provider': active_provider})}\n\n"
+
+    return StreamingResponse(_sse_generator(), media_type="text/event-stream")
 
 
 @router.post("/voice")
@@ -213,13 +426,7 @@ async def list_conversations(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Conversation)
-        .where(Conversation.user_id == current_user.id)
-        .order_by(Conversation.updated_at.desc())
-        .limit(30)
-    )
-    return res.scalars().all()
+    return await list_user_conversations(db, current_user.id)
 
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetailResponse)
@@ -228,24 +435,7 @@ async def get_conversation_detail(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Conversation)
-        .options(selectinload(Conversation.messages))
-        .where(Conversation.id == conversation_id, Conversation.user_id == current_user.id)
-    )
-    conv = res.scalars().first()
-    if not conv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-
-    return ConversationDetailResponse(
-        id=conv.id,
-        title=conv.title,
-        language=conv.language,
-        channel=conv.channel,
-        created_at=conv.created_at,
-        updated_at=conv.updated_at,
-        messages=[_msg_to_response(m) for m in conv.messages],
-    )
+    return await get_user_conversation_detail(db, current_user.id, conversation_id)
 
 
 @router.delete("/conversations/{conversation_id}", status_code=status.HTTP_200_OK)
@@ -254,14 +444,7 @@ async def delete_conversation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Conversation).where(Conversation.id == conversation_id, Conversation.user_id == current_user.id)
-    )
-    conv = res.scalars().first()
-    if not conv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    await db.delete(conv)
-    await db.commit()
+    await delete_user_conversation(db, current_user.id, conversation_id)
     return {"message": "Conversation deleted"}
 
 
@@ -329,10 +512,23 @@ async def create_inbound_route(
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This inbound phone number is already registered.")
 
+    norm_handoff = None
+    if payload.handoff_phone_number and payload.handoff_phone_number.strip():
+        try:
+            norm_handoff = normalize_phone_number(payload.handoff_phone_number)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid handoff phone: {exc}") from exc
+
     route = InboundRoute(
         user_id=current_user.id,
         phone_number=norm_phone,
         language=payload.language,
+        handoff_phone_number=norm_handoff,
+        answer_mode=payload.answer_mode,
+        ring_timeout_seconds=payload.ring_timeout_seconds,
+        voicemail_enabled=bool(payload.voicemail_enabled),
+        enable_recording=bool(payload.enable_recording),
+        ai_disclosure_enabled=bool(payload.ai_disclosure_enabled),
         is_active=True,
     )
     if payload.greeting_en:
@@ -343,6 +539,42 @@ async def create_inbound_route(
         route.greeting_kn = payload.greeting_kn.strip()
 
     db.add(route)
+    await db.commit()
+    await db.refresh(route)
+    return route
+
+
+@router.put("/inbound-routes/{route_id}", response_model=InboundRouteResponse)
+async def update_inbound_route(
+    route_id: uuid.UUID,
+    payload: InboundRouteUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(InboundRoute).where(InboundRoute.id == route_id, InboundRoute.user_id == current_user.id)
+    )
+    route = res.scalars().first()
+    if not route:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inbound route not found")
+
+    data = payload.model_dump(exclude_unset=True)
+    if "handoff_phone_number" in data:
+        raw_h = (data.pop("handoff_phone_number") or "").strip()
+        if raw_h:
+            try:
+                route.handoff_phone_number = normalize_phone_number(raw_h)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid handoff phone: {exc}") from exc
+        else:
+            route.handoff_phone_number = None
+
+    for field, val in data.items():
+        if isinstance(val, str) and field.startswith("greeting_"):
+            val = val.strip()
+        if val is not None:
+            setattr(route, field, val)
+
     await db.commit()
     await db.refresh(route)
     return route
@@ -377,3 +609,36 @@ async def list_message_dispatches(
         .limit(50)
     )
     return res.scalars().all()
+
+
+@router.get("/ai/capabilities")
+async def get_ai_capabilities_status(
+    current_user: User = Depends(get_current_user),
+):
+    """Returns sanitized multi-provider capabilities and active fallback chain for the authenticated user."""
+    from backend.app.services.ai_provider_manager import ai_provider_manager
+    from backend.app.services.voice_orchestrator_service import VoiceOrchestratorService
+
+    return {
+        "preferred_order": ai_provider_manager.get_provider_order() + ["builtin"],
+        "providers": VoiceOrchestratorService.get_provider_capabilities(),
+    }
+
+
+@router.post("/ai/run-all")
+async def run_all_ai_providers(
+    payload: Optional[dict] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Executes live health & chat checks across all configured AI providers for the user."""
+    from backend.app.services.voice_orchestrator_service import VoiceOrchestratorService
+
+    body = payload or {}
+    prompt = str(body.get("prompt") or "Hi! Briefly introduce yourself in one friendly sentence as CallMate AI.").strip()
+    language = str(body.get("language") or current_user.preferred_language or "en").strip().lower()
+    if language not in ("en", "hi", "kn"):
+        language = "en"
+    return await VoiceOrchestratorService.run_all_provider_checks(
+        test_prompt=prompt,
+        language=language,
+    )

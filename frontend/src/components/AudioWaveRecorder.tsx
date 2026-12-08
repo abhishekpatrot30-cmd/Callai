@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Mic, Square, Play, Pause, RotateCcw, UploadCloud, CheckCircle2, AlertCircle } from "lucide-react";
 import { api } from "@/lib/api";
+import { acquireMicrophoneStream, getLocalhostSwitchUrl } from "@/lib/use-microphone-permission";
 
 interface AudioWaveRecorderProps {
   onRecorded?: (asset: any) => void;
@@ -41,7 +42,7 @@ export default function AudioWaveRecorder({ onRecorded }: AudioWaveRecorderProps
     chunksRef.current = [];
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await acquireMicrophoneStream();
       const mediaRecorder = new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
 
@@ -84,9 +85,13 @@ export default function AudioWaveRecorder({ onRecorded }: AudioWaveRecorderProps
         setDurationSeconds(prev => prev + 1);
       }, 1000);
     } catch (err: any) {
+      const switchUrl = getLocalhostSwitchUrl();
       setStatusMessage({
         type: "error",
-        text: "Could not access microphone. Please check permissions."
+        text:
+          err?.name === "InsecureContextError" && switchUrl
+            ? `Microphone requires localhost or HTTPS. Open ${switchUrl} to record.`
+            : "Could not access microphone. Please check browser permissions."
       });
     }
   };

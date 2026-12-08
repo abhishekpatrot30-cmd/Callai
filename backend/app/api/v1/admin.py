@@ -550,16 +550,22 @@ async def get_service_health(
             last_checked=now
         ))
 
-    # 5. AI Synthesis Engine (OpenAI API / Multilingual Template Engine)
-    has_openai = bool(getattr(settings, "OPENAI_API_KEY", "").strip())
+    # 5. AI Synthesis Engine (Multi-Provider Manager: OpenAI -> Gemini -> Claude -> Built-in)
+    from backend.app.services.ai_provider_manager import ai_provider_manager
+    ai_snapshot = ai_provider_manager.get_snapshot()
+    configured_providers = [p for p in ai_snapshot if p.configured]
+    healthy_providers = [p for p in configured_providers if p.circuit_state != "OPEN"]
+    if configured_providers:
+        active_chain = " -> ".join(f"{p.display_name} ({p.circuit_state})" for p in configured_providers)
+        ai_status = "CONNECTED" if healthy_providers else "DEGRADED"
+        ai_details = f"Multi-provider AI chain: {active_chain} -> Built-in EN/HI/KN engine."
+    else:
+        ai_status = "STANDBY (DEV)"
+        ai_details = "Deterministic EN/HI/KN fallback active. Configure OpenAI, Gemini, or Claude API keys for LLM generation."
     services.append(ServiceHealthItem(
         name="AI Synthesis & Translation Engine",
-        status="CONNECTED" if has_openai else "STANDBY (DEV)",
-        details=(
-            f"OpenAI ({settings.OPENAI_MODEL}) active for EN/HI/KN generation"
-            if has_openai
-            else "Deterministic EN/HI/KN template fallback active. Configure OPENAI_API_KEY for LLM generation."
-        ),
+        status=ai_status,
+        details=ai_details,
         last_checked=now
     ))
 
@@ -674,6 +680,40 @@ async def get_admin_monitoring(
         "subscriptions_by_plan": subscriptions_by_plan,
         "redis_status": redis_status,
         "worker_runtime_counters": dict(WORKER_RUNTIME_METRICS),
+    }
+
+
+@router.get("/ai/health")
+async def check_ai_providers_health(
+    probe: bool = Query(default=True, description="Execute live health checks and auto-recover healthy providers"),
+    admin: User = Depends(get_current_admin),
+):
+    """Reports multi-provider AI health & circuit-breaker state without exposing API keys."""
+    from dataclasses import asdict
+    from backend.app.services.ai_provider_manager import ai_provider_manager
+
+    items = await ai_provider_manager.check_all_providers_health() if probe else ai_provider_manager.get_snapshot()
+    order = ai_provider_manager.get_provider_order()
+    return {
+        "preferred_order": order + ["builtin"],
+        "providers": [asdict(item) for item in items],
+        "checked_at": datetime.now(timezone.utc),
+    }
+
+
+@router.post("/ai/recover")
+async def recover_primary_ai_provider(
+    admin: User = Depends(get_current_admin),
+):
+    """Runs an active health check against the primary AI provider and restores its circuit on success."""
+    from dataclasses import asdict
+    from backend.app.services.ai_provider_manager import ai_provider_manager
+
+    recovered = await ai_provider_manager.maybe_recover_primary(force=True)
+    return {
+        "primary": asdict(recovered) if recovered else None,
+        "restored": bool(recovered and recovered.healthy and recovered.circuit_state == "CLOSED"),
+        "checked_at": datetime.now(timezone.utc),
     }
 
 @router.get("/calls", response_model=List[CallLogResponse])

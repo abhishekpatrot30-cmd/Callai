@@ -72,6 +72,12 @@ class TelephonyService:
         return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
     @staticmethod
+    def sign_generic_twiml_access(msg: str, language: str, voice: str, expires: int) -> str:
+        payload = f"twiml_generic:{msg}:{language}:{voice}:{expires}".encode("utf-8")
+        secret = (settings.TELEPHONY_WEBHOOK_SECRET or settings.SECRET_KEY).encode("utf-8")
+        return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+    @staticmethod
     def get_public_base_url() -> str:
         """Returns the externally reachable backend URL for Twilio TwiML and StatusCallback."""
         base = (settings.BACKEND_PUBLIC_URL or settings.FRONTEND_URL or "http://127.0.0.1:8000").strip()
@@ -125,10 +131,19 @@ class TelephonyService:
                             f"?expires={twiml_expires}&sig={twiml_sig}"
                         )
                     else:
+                        msg_slice = (message_text or "")[:500]
+                        lang_val = language or "en"
+                        voice_val = voice_id or "alloy"
+                        twiml_expires = int((datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp())
+                        twiml_sig = TelephonyService.sign_generic_twiml_access(
+                            msg_slice, lang_val, voice_val, twiml_expires
+                        )
                         qs = urlencode({
-                            "msg": (message_text or "")[:500],
-                            "language": language or "en",
-                            "voice": voice_id or "alloy",
+                            "msg": msg_slice,
+                            "language": lang_val,
+                            "voice": voice_val,
+                            "expires": twiml_expires,
+                            "sig": twiml_sig,
                         })
                         twiml_url = f"{base_url}{api_prefix}/webhooks/telephony/twiml?{qs}"
 

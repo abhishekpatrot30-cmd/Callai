@@ -1,15 +1,12 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ShieldCheck } from "lucide-react";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth-context";
-import Navbar from "@/components/Navbar";
-import NotificationToast from "@/components/NotificationToast";
+import AppShellWrapper from "@/components/AppShellWrapper";
 
 export const metadata: Metadata = {
-  title: "CallMate AI — Your Personal AI Call Assistant for India",
+  title: "Ai-personalcallassistant — Personal AI Call Assistant",
   description:
-    "Prepare voice messages, select natural AI voices, schedule automated permitted calls, and review call transcripts in Kannada, Hindi, and English.",
+    "Answer incoming calls, record voicemails, schedule permitted calls in IST, and talk naturally with AI in English, Hindi, and Kannada.",
   icons: {
     icon: "/icon.svg",
     shortcut: "/favicon.ico",
@@ -23,42 +20,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#090d16] text-slate-900 dark:text-slate-100 antialiased">
+      <body className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#090d16] dark:text-slate-100 antialiased transition-colors duration-200">
         <AuthProvider>
-          <Navbar />
-          <NotificationToast />
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-            {children}
-          </main>
-          <footer className="border-t border-slate-200/80 dark:border-slate-800/80 py-8 text-xs text-slate-500 dark:text-slate-400 bg-white/40 dark:bg-slate-950/40">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-slate-900 dark:text-white">CallMate AI</span>
-                <span className="text-slate-400">—</span>
-                <span>Your Personal AI Call Assistant</span>
-              </div>
-              <nav aria-label="Footer Navigation" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px]">
-                <Link href="/#top" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">Home</Link>
-                <span>•</span>
-                <Link href="/#features" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">Features</Link>
-                <span>•</span>
-                <Link href="/login" className="hover:text-brand-600 dark:hover:text-brand-400 transition-colors">Login</Link>
-                <span>•</span>
-                <Link href="/register" className="font-semibold text-brand-600 dark:text-brand-400 hover:underline">Get Started</Link>
-                <span>•</span>
-                <Link
-                  href="/admin"
-                  className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/60 dark:border-indigo-800/60 transition-colors"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Admin Dashboard</span>
-                </Link>
-              </nav>
-              <div className="text-[11px] text-slate-400">
-                <span>© 2026 CallMate AI</span>
-              </div>
-            </div>
-          </footer>
+          <AppShellWrapper>{children}</AppShellWrapper>
         </AuthProvider>
       </body>
     </html>

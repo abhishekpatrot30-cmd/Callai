@@ -321,10 +321,7 @@ export default function ContactsPage() {
           {search && (
             <button
               type="button"
-              onClick={() => {
-                setSearch("");
-                setTimeout(() => loadContacts(), 50);
-              }}
+              onClick={() => setSearch("")}
               className="absolute right-2.5 top-2.5 p-0.5 text-slate-400 hover:text-slate-600"
             >
               <X className="w-3.5 h-3.5" />

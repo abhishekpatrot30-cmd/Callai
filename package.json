@@ -9,6 +9,6 @@
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix frontend run start",
     "typecheck": ".\\frontend\\node_modules\\.bin\\tsc.cmd -p frontend/tsconfig.json --noEmit",
-    "test": "powershell -ExecutionPolicy Bypass -File ./run_tests.ps1"
+    "test": "powershell -ExecutionPolicy Bypass -File ./backend/run_tests.ps1"
   }
 }

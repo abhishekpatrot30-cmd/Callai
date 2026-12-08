@@ -28,6 +28,7 @@ class User(Base):
     custom_role = Column(String(64), nullable=True) # e.g. "Operations Manager", "Support Admin", "Billing Admin"
     allowed_modules = Column(Text, nullable=True) # JSON list e.g. '["Dashboard", "Calls", "Users"]'
     status = Column(Enum(UserStatus), default=UserStatus.ACTIVE, nullable=False)
+    token_version = Column(Integer, default=1, server_default="1", nullable=False)
     is_verified = Column(Boolean, default=True, nullable=False)
     email_verified = Column(Boolean, default=False, nullable=False)
     phone_verified = Column(Boolean, default=False, nullable=False)

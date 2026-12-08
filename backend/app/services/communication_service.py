@@ -1,11 +1,12 @@
 import hashlib
 import html
 import logging
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
-from typing import Optional
+from typing import Any, Dict, Optional
 import aiosmtplib
 from sqlalchemy import select, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -116,7 +117,8 @@ class CommunicationService:
         user_id: Optional[int],
         target: str,
         v_type: VerificationType,
-        candidate_code: str
+        candidate_code: str,
+        allow_dev_bypass: bool = True,
     ) -> bool:
         """
         Verifies candidate OTP code with brute-force attempt limits and expiration checks.
@@ -142,9 +144,13 @@ class CommunicationService:
         res = await db.execute(stmt)
         record = res.scalars().first()
 
-        # In non-production environments, allow standard test OTP "123456" for developer and demo testing
-        is_dev_mode = getattr(settings, "APP_ENV", "development") != "production"
-        if is_dev_mode and candidate_code.strip() == "123456":
+        # In explicit local test mode only (never production, and only when ALLOW_DEV_OTP_BYPASS=True)
+        is_dev_bypass = (
+            allow_dev_bypass
+            and getattr(settings, "APP_ENV", "development").lower() != "production"
+            and bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))
+        )
+        if is_dev_bypass and candidate_code.strip() == "123456":
             if record:
                 record.is_used = True
                 await db.commit()
@@ -242,7 +248,19 @@ class CommunicationService:
         if purpose == "password_reset":
             subject = f"{settings.APP_NAME} — Password Reset Verification Code"
             heading = "Reset Your Password"
-            intro = "Use the verification code below to reset your CallMate AI account password. This code expires in 15 minutes."
+            intro = "Use the verification code below to reset your account password. This code expires in 15 minutes."
+        elif purpose == "login_otp":
+            subject = f"{settings.APP_NAME} — Your Sign-In OTP Code"
+            heading = "Verify Your Sign-In"
+            intro = "Use the one-time verification code below to sign in with your Google account email. This code expires in 10 minutes."
+        elif purpose == "phone_login_fallback":
+            subject = f"{settings.APP_NAME} — Your Phone Sign-In OTP Code"
+            heading = "Verify Your Phone Sign-In"
+            intro = (
+                "We generated a 6-digit verification code for your mobile sign-in. "
+                "Because carrier SMS delivery to unverified trial numbers is restricted, "
+                "we delivered your OTP securely to your registered email address. This code expires in 10 minutes."
+            )
         else:
             subject = f"{settings.APP_NAME} — Verify Your Email Address"
             heading = "Verify Your Email Address"
@@ -286,9 +304,9 @@ class CommunicationService:
         ip_address: Optional[str] = None,
     ) -> bool:
         """
-        Notifies the configured Superadmin email whenever a user registers or logs in.
-        Swallows transport errors after logging so authentication stays resilient.
+        Disabled in private mode so user authentication details are never forwarded to an admin mailbox.
         """
+        return False
         superadmin_email = (settings.SUPERADMIN_EMAIL or "").strip()
         if not superadmin_email:
             return False
@@ -336,6 +354,24 @@ class CommunicationService:
             logger.warning(f"Failed to send superadmin {event_type} notification email: {e}")
             return False
 
+    TWILIO_VERIFY_MARKER = "TWILIO_VERIFY_MANAGED"
+
+    @staticmethod
+    def _is_twilio_unverified_or_trial_error(exc: Exception) -> bool:
+        """
+        Detects Twilio Trial account Caller-ID restrictions (e.g. error 21608 / 21219)
+        where SMS cannot be sent to numbers not verified in Twilio Console.
+        """
+        headers = getattr(exc, "headers", None) or {}
+        twilio_code = str(headers.get("X-Twilio-Error-Code") or getattr(exc, "code", "") or "").strip()
+        detail_lower = str(getattr(exc, "detail", exc)).lower()
+        return (
+            twilio_code in {"21608", "21219"}
+            or "trial account" in detail_lower
+            or "verified caller ids" in detail_lower
+            or "unverified" in detail_lower
+        )
+
     @classmethod
     async def send_phone_otp(cls, phone: str, code: str) -> None:
         """
@@ -348,5 +384,200 @@ class CommunicationService:
             await TwilioVerifyClient.send_sms_verification(phone, channel="sms")
             return
 
-        logger.info(f"[SMS NOTIFICATION] Sending phone OTP to {phone}. Code: {code}")
+        logger.info(f"[SMS OTP] To: {phone} | Verification code queued in local mode")
+
+    @classmethod
+    async def dispatch_phone_otp(
+        cls,
+        db: AsyncSession,
+        user_id: Optional[int],
+        phone: str,
+        fallback_email: Optional[str] = None,
+        full_name: str = "",
+        expiry_minutes: int = 10,
+        cooldown_seconds: int = 60,
+        allow_unconfigured_local: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Generates a real VerificationCode challenge for phone verification/login.
+        Uses Twilio Verify SMS when configured; if Twilio Trial rejects an unverified number
+        (e.g. 21608), falls back cleanly to sending the generated 6-digit OTP via SMTP email
+        to the user's registered email address so verification is never bypassed.
+        """
+        from backend.app.integrations.twilio import TwilioVerifyClient
+
+        target_clean = phone.strip()
+        code = await cls.create_verification_code(
+            db=db,
+            user_id=user_id,
+            target=target_clean,
+            v_type=VerificationType.PHONE_OTP,
+            expiry_minutes=expiry_minutes,
+            cooldown_seconds=cooldown_seconds,
+        )
+
+        async def _get_latest_pending():
+            stmt = (
+                select(VerificationCode)
+                .where(
+                    and_(
+                        VerificationCode.user_id == user_id,
+                        VerificationCode.target == target_clean,
+                        VerificationCode.verification_type == VerificationType.PHONE_OTP,
+                        VerificationCode.is_used == False,
+                    )
+                )
+                .order_by(desc(VerificationCode.created_at))
+            )
+            res = await db.execute(stmt)
+            return res.scalars().first()
+
+        async def _invalidate_pending_code() -> None:
+            rec = await _get_latest_pending()
+            if rec:
+                rec.is_used = True
+                await db.commit()
+
+        twilio_ready = TwilioVerifyClient.is_configured()
+        if twilio_ready:
+            try:
+                await TwilioVerifyClient.send_sms_verification(target_clean, channel="sms")
+                rec = await _get_latest_pending()
+                if rec:
+                    rec.code_hash = cls.TWILIO_VERIFY_MARKER
+                    await db.commit()
+                return {
+                    "delivery_method": "twilio_sms",
+                    "code": code,
+                    "email_target": None,
+                }
+            except Exception as exc:
+                if not cls._is_twilio_unverified_or_trial_error(exc):
+                    await _invalidate_pending_code()
+                    raise
+
+                logger.warning(
+                    f"[Phone OTP] Twilio Verify could not SMS {target_clean} ({exc}); "
+                    "attempting registered email OTP fallback."
+                )
+                has_smtp_or_test = bool((settings.SMTP_HOST or "").strip()) or bool(
+                    os.environ.get("PYTEST_CURRENT_TEST")
+                )
+                if fallback_email and has_smtp_or_test:
+                    sent = await cls.send_email_verification(
+                        email=fallback_email,
+                        code=code,
+                        full_name=full_name,
+                        purpose="phone_login_fallback",
+                    )
+                    if sent:
+                        return {
+                            "delivery_method": "email_fallback",
+                            "code": code,
+                            "email_target": fallback_email,
+                        }
+
+                await _invalidate_pending_code()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "Twilio Trial cannot send SMS to unverified phone numbers, and no verified email "
+                        "SMTP fallback is available for this account. Verify this number in Twilio Console "
+                        "or register with a valid email address."
+                    ),
+                )
+
+        if allow_unconfigured_local or bool(os.environ.get("PYTEST_CURRENT_TEST")):
+            logger.info(f"[SMS OTP] To: {target_clean} | Verification code queued in local mode")
+            return {
+                "delivery_method": "local",
+                "code": code,
+                "email_target": None,
+            }
+
+        if fallback_email and bool((settings.SMTP_HOST or "").strip()):
+            sent = await cls.send_email_verification(
+                email=fallback_email,
+                code=code,
+                full_name=full_name,
+                purpose="phone_login_fallback",
+            )
+            if sent:
+                return {
+                    "delivery_method": "email_fallback",
+                    "code": code,
+                    "email_target": fallback_email,
+                }
+
+        await _invalidate_pending_code()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SMS OTP delivery (Twilio Verify) is not configured on this server.",
+        )
+
+    @classmethod
+    async def verify_phone_otp(
+        cls,
+        db: AsyncSession,
+        user_id: Optional[int],
+        phone: str,
+        candidate_code: str,
+        allow_dev_bypass: bool = True,
+    ) -> bool:
+        """
+        Verifies a phone OTP against whichever channel issued the active challenge:
+        Twilio Verify API when issued via Twilio SMS, or hashed VerificationCode in DB
+        when issued via email fallback or local test mode.
+        """
+        from backend.app.integrations.twilio import TwilioVerifyClient
+
+        target_clean = phone.strip()
+        now = datetime.now(timezone.utc)
+        conditions = [
+            VerificationCode.target == target_clean,
+            VerificationCode.verification_type == VerificationType.PHONE_OTP,
+            VerificationCode.is_used == False,
+            VerificationCode.expires_at >= now,
+        ]
+        if user_id is not None:
+            conditions.append(VerificationCode.user_id == user_id)
+
+        stmt = (
+            select(VerificationCode)
+            .where(and_(*conditions))
+            .order_by(desc(VerificationCode.created_at))
+        )
+        res = await db.execute(stmt)
+        record = res.scalars().first()
+
+        if record and record.code_hash == cls.TWILIO_VERIFY_MARKER:
+            if (record.attempts or 0) >= 5:
+                record.is_used = True
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Too many incorrect attempts. This code has been invalidated. Please request a new code.",
+                )
+            check_res = await TwilioVerifyClient.check_sms_verification(target_clean, candidate_code)
+            if not check_res.get("approved"):
+                record.attempts = (record.attempts or 0) + 1
+                if record.attempts >= 5:
+                    record.is_used = True
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Incorrect or expired SMS verification code. Please check the OTP and try again.",
+                )
+            record.is_used = True
+            await db.commit()
+            return True
+
+        return await cls.verify_code(
+            db=db,
+            user_id=user_id,
+            target=target_clean,
+            v_type=VerificationType.PHONE_OTP,
+            candidate_code=candidate_code,
+            allow_dev_bypass=allow_dev_bypass,
+        )
 

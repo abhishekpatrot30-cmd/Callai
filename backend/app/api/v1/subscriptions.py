@@ -42,13 +42,12 @@ async def choose_subscription_plan(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Only administrators can activate paid tiers without a live payment webhook
-    allow_paid = current_user.role in (UserRole.ADMIN, UserRole.SUPERADMIN)
+    # Private deployment: administrative bypass is disabled
     return await select_user_plan(
         db,
         user_id=current_user.id,
         plan_code=payload.plan_code,
-        allow_paid_activation=allow_paid,
+        allow_paid_activation=False,
     )
 
 

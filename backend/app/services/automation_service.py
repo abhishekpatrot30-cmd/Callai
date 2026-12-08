@@ -59,6 +59,9 @@ def validate_dialable_phone(phone: Optional[str]) -> str:
     return clean
 
 
+from backend.app.services.consent_service import ensure_outbound_consent_not_revoked
+
+
 async def check_outbound_consent_not_revoked(
     db: AsyncSession,
     user_id: int,
@@ -70,45 +73,14 @@ async def check_outbound_consent_not_revoked(
     Verifies user ownership on explicit ConsentRecord (if provided) and ensures
     the recipient's outbound AI call consent has NOT been revoked.
     """
-    if explicit_consent_id is not None:
-        c_res = await db.execute(
-            select(ConsentRecord).where(
-                ConsentRecord.id == explicit_consent_id,
-                ConsentRecord.user_id == user_id,
-            )
-        )
-        explicit = c_res.scalars().first()
-        if not explicit:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Consent record not found",
-            )
-        if (explicit.status or "").upper() == "REVOKED":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Outbound AI call consent has been revoked for this contact.",
-            )
-
-    res = await db.execute(
-        select(ConsentRecord)
-        .where(
-            ConsentRecord.user_id == user_id,
-            ConsentRecord.consent_type == "OUTBOUND_AI_CALL",
-            or_(
-                ConsentRecord.contact_id == contact_id,
-                ConsentRecord.phone_number == phone_number,
-            ),
-        )
-        .order_by(ConsentRecord.id.desc())
-        .limit(1)
+    return await ensure_outbound_consent_not_revoked(
+        db=db,
+        user_id=user_id,
+        contact_id=contact_id,
+        phone_number=phone_number,
+        explicit_consent_id=explicit_consent_id,
+        detail_message="Outbound AI call consent has been revoked for this contact. Grant consent before activating automation.",
     )
-    latest = res.scalars().first()
-    if latest and (latest.status or "").upper() == "REVOKED":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Outbound AI call consent has been revoked for this contact. Grant consent before activating automation.",
-        )
-    return latest
 
 
 def ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:

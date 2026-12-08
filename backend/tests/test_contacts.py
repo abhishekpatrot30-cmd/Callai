@@ -769,34 +769,24 @@ async def test_admin_least_privilege_and_audit(client: AsyncClient, db_session: 
     adm_token = adm_login.json()["access_token"]
     adm_headers = {"Authorization": f"Bearer {adm_token}"}
 
-    # Normal admin attempting to inspect user contacts gets 403 Forbidden
-    forbidden_res = await client.get(f"/api/v1/admin/users/{u_id}/contacts?reason=Curious", headers=adm_headers)
-    assert forbidden_res.status_code == 403
+    # Admin and Superadmin are both blocked from viewing another user's contacts
+    assert (
+        await client.get(f"/api/v1/admin/users/{u_id}/contacts?reason=Curious", headers=adm_headers)
+    ).status_code == 404
 
     # 3. Superadmin (Role: SUPERADMIN)
     adm.role = UserRole.SUPERADMIN
     await db_session.commit()
 
-    # Re-login with superadmin
     s_login = await client.post("/api/v1/auth/login", json={"email": "normal.admin@callmate.ai", "password": "Password123!"})
     s_token = s_login.json()["access_token"]
     s_headers = {"Authorization": f"Bearer {s_token}"}
 
-    # Missing reason -> 422
-    no_reason = await client.get(f"/api/v1/admin/users/{u_id}/contacts", headers=s_headers)
-    assert no_reason.status_code == 422
-
-    # Superadmin with explicit justification -> 200 and logged
-    allowed_res = await client.get(
-        f"/api/v1/admin/users/{u_id}/contacts?reason=LegalComplianceAuditCase123",
-        headers=s_headers
-    )
-    assert allowed_res.status_code == 200
-    assert len(allowed_res.json()) == 1
-
-    # Verify audit log entry exists
-    audit_res = await client.get("/api/v1/admin/audit-logs?limit=5", headers=s_headers)
-    assert audit_res.status_code == 200
-    logs = audit_res.json()
-    assert any(log["action"] == "ADMIN_VIEW_USER_CONTACTS" for log in logs)
+    assert (
+        await client.get(
+            f"/api/v1/admin/users/{u_id}/contacts?reason=LegalComplianceAuditCase123",
+            headers=s_headers,
+        )
+    ).status_code == 404
+    assert (await client.get("/api/v1/admin/audit-logs?limit=5", headers=s_headers)).status_code == 404
 

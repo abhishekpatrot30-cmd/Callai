@@ -14,6 +14,8 @@ import type {
   AutomationWorkerMetrics,
 } from "@/types/automation";
 import type {
+  AICapabilitiesResponse,
+  AIRunAllResponse,
   AssistantCommandResponse,
   AssistantConfirmResponse,
   AssistantMemory,
@@ -50,15 +52,34 @@ export function getStoredToken(): string | null {
   return localStorage.getItem("callmate_token");
 }
 
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("callmate_refresh_token");
+}
+
 export function setStoredToken(token: string): void {
   if (typeof window !== "undefined") {
     localStorage.setItem("callmate_token", token);
   }
 }
 
+export function setStoredRefreshToken(refreshToken: string): void {
+  if (typeof window !== "undefined" && refreshToken) {
+    localStorage.setItem("callmate_refresh_token", refreshToken);
+  }
+}
+
+export function setStoredAuthTokens(accessToken: string, refreshToken?: string | null): void {
+  setStoredToken(accessToken);
+  if (refreshToken) {
+    setStoredRefreshToken(refreshToken);
+  }
+}
+
 export function removeStoredToken(): void {
   if (typeof window !== "undefined") {
     localStorage.removeItem("callmate_token");
+    localStorage.removeItem("callmate_refresh_token");
     localStorage.removeItem("callmate_user");
   }
 }
@@ -70,7 +91,57 @@ function notifyUnauthorized(): void {
   }
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}, retries: number = 1): Promise<T> {
+let activeRefreshPromise: Promise<string | null> | null = null;
+
+async function rotateAccessToken(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  const refreshToken = getStoredRefreshToken();
+
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  activeRefreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.access_token) {
+        return null;
+      }
+      setStoredAuthTokens(data.access_token, data.refresh_token);
+      if (data.user) {
+        localStorage.setItem("callmate_user", JSON.stringify(data.user));
+      }
+      window.dispatchEvent(
+        new CustomEvent("callmate:token_refreshed", {
+          detail: { access_token: data.access_token, user: data.user },
+        })
+      );
+      return data.access_token as string;
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  retries: number = 1,
+  canRefresh: boolean = true
+): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers || {});
   
@@ -85,12 +156,25 @@ async function request<T>(endpoint: string, options: RequestInit = {}, retries: 
   const url = endpoint.startsWith("http") ? endpoint : `${API_BASE}${endpoint}`;
   
   try {
-    const res = await fetch(url, { ...options, headers });
+    const res = await fetch(url, {
+      ...options,
+      credentials: options.credentials || "include",
+      headers,
+    });
     
     // If backend is restarting or transient 500/502/503/504, attempt one retry after 600ms
     if (!res.ok && res.status >= 500 && retries > 0) {
       await new Promise((resolve) => setTimeout(resolve, 600));
-      return request<T>(endpoint, options, retries - 1);
+      return request<T>(endpoint, options, retries - 1, canRefresh);
+    }
+
+    if (res.status === 401 && canRefresh && typeof window !== "undefined" && !endpoint.includes("/auth/")) {
+      const rotated = await rotateAccessToken();
+      if (rotated) {
+        const retryHeaders = new Headers(options.headers || {});
+        retryHeaders.set("Authorization", `Bearer ${rotated}`);
+        return request<T>(endpoint, { ...options, headers: retryHeaders }, retries, false);
+      }
     }
 
     if (res.status === 204) {
@@ -127,7 +211,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}, retries: 
     if (err instanceof ApiError) throw err;
     if (retries > 0) {
       await new Promise((resolve) => setTimeout(resolve, 600));
-      return request<T>(endpoint, options, retries - 1);
+      return request<T>(endpoint, options, retries - 1, canRefresh);
     }
     throw new ApiError(500, err.message || "Network error. Unable to reach the server. Please check your connection and try again.");
   }
@@ -138,6 +222,10 @@ export const api = {
   // Auth
   register: (data: any) => request<any>("/auth/register", { method: "POST", body: JSON.stringify(data) }),
   login: (data: any) => request<any>("/auth/login", { method: "POST", body: JSON.stringify(data) }),
+  requestOtpLogin: (data: { channel: "google" | "phone"; identifier: string }) =>
+    request<any>("/auth/otp-login/request", { method: "POST", body: JSON.stringify(data) }),
+  verifyOtpLogin: (data: { channel: "google" | "phone"; identifier: string; code: string; remember_me?: boolean }) =>
+    request<any>("/auth/otp-login/verify", { method: "POST", body: JSON.stringify(data) }),
   refresh: (refreshToken: string) => request<any>("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) }),
   verifyEmail: (data: { email: string; code: string }) =>
     request<any>("/auth/verify-email", { method: "POST", body: JSON.stringify(data) }),
@@ -199,7 +287,15 @@ export const api = {
     const token = getStoredToken();
     const headers = new Headers();
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    const res = await fetch(`${API_BASE}/audio/${id}/file`, { headers });
+    let res = await fetch(`${API_BASE}/audio/${id}/file`, { headers });
+    if (res.status === 401) {
+      const rotated = await rotateAccessToken();
+      if (rotated) {
+        res = await fetch(`${API_BASE}/audio/${id}/file`, {
+          headers: { Authorization: `Bearer ${rotated}` },
+        });
+      }
+    }
     if (res.status === 401) {
       notifyUnauthorized();
       throw new ApiError(401, "Not authenticated");
@@ -232,6 +328,10 @@ export const api = {
     timezone?: string;
     language?: string;
     voice_identifier?: string;
+    call_purpose?: string;
+    ai_instructions?: string;
+    consent_confirmed?: boolean;
+    consent_channel?: string;
   }) => request<any>("/calls/dial-now", { method: "POST", body: JSON.stringify(data) }),
   updateSchedule: (id: number, data: any) => request<any>(`/calls/schedules/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   cancelSchedule: (id: number) => request<any>(`/calls/schedules/${id}`, { method: "DELETE" }),
@@ -268,49 +368,16 @@ export const api = {
     a.remove();
     window.URL.revokeObjectURL(downloadUrl);
   },
-  listCallHistory: (params?: { status?: string; search?: string; limit?: number }) => {
+  listCallHistory: (params?: { status?: string; direction?: string; outcome?: string; search?: string; limit?: number }) => {
     const q = new URLSearchParams();
     if (params?.status) q.append("status_filter", params.status);
+    if (params?.direction) q.append("direction", params.direction);
+    if (params?.outcome) q.append("outcome", params.outcome);
     if (params?.search) q.append("search", params.search);
     if (params?.limit) q.append("limit", params.limit.toString());
     return request<any[]>(`/calls/history?${q.toString()}`);
   },
   retryCall: (callLogId: number) => request<any>(`/calls/history/${callLogId}/retry`, { method: "POST" }),
-
-  // Admin
-  getAdminMetrics: () => request<any>("/admin/metrics"),
-  getAdminRoles: () => request<any[]>("/admin/roles"),
-  getAdminPermissionsMatrix: () => request<any>("/admin/permissions-matrix"),
-  getServiceHealth: () => request<any>("/admin/health"),
-  listUsers: (search?: string, role?: string, status?: string) => {
-    const q = new URLSearchParams();
-    if (search) q.append("search", search);
-    if (role) q.append("role_filter", role);
-    if (status) q.append("status_filter", status);
-    return request<any[]>(`/admin/users?${q.toString()}`);
-  },
-  createAdminUser: (data: { full_name: string; email: string; phone?: string; password: string; role?: string; status?: string }) =>
-    request<any>("/admin/users", { method: "POST", body: JSON.stringify(data) }),
-  updateAdminUser: (userId: number, data: { full_name?: string; phone?: string; role?: string; status?: string }) =>
-    request<any>(`/admin/users/${userId}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteAdminUser: (userId: number) =>
-    request<any>(`/admin/users/${userId}`, { method: "DELETE" }),
-  updateUserStatus: (userId: number, status: string, reason?: string) =>
-    request<any>(`/admin/users/${userId}/status`, { method: "PUT", body: JSON.stringify({ status, reason }) }),
-  updateUserRole: (userId: number, role: string) =>
-    request<any>(`/admin/users/${userId}/role`, { method: "PUT", body: JSON.stringify({ role }) }),
-  updatePermissionsMatrix: (matrix: any[]) =>
-    request<any>("/admin/permissions-matrix", { method: "PUT", body: JSON.stringify({ matrix }) }),
-  listSubAdmins: () => request<any[]>("/admin/subadmins"),
-  createSubAdmin: (data: any) => request<any>("/admin/subadmins", { method: "POST", body: JSON.stringify(data) }),
-  updateSubAdminAccess: (id: number, data: any) => request<any>(`/admin/subadmins/${id}/access`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteSubAdmin: (id: number) => request<any>(`/admin/subadmins/${id}`, { method: "DELETE" }),
-  listAuditLogs: (limit: number = 100) => request<any[]>(`/admin/audit-logs?limit=${limit}`),
-  listAllCalls: (status?: string, limit: number = 50) =>
-    request<any[]>(`/admin/calls?${status && status !== "ALL" ? `status_filter=${status}&` : ""}limit=${limit}`),
-  listSettings: () => request<any[]>("/admin/settings"),
-  updateSetting: (key: string, value: string, description?: string) =>
-    request<any>(`/admin/settings/${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify({ value, description }) }),
 
   // Analytics
   getAnalyticsSummary: () => request<any>("/analytics/summary"),
@@ -458,6 +525,9 @@ export const api = {
     request<any[]>(`/calls/history/search?q=${encodeURIComponent(q)}`),
   synthesizeAudio: (data: { title: string; text: string; language: "en" | "hi" | "kn"; voice_identifier: string }) =>
     request<any>("/audio/synthesize", { method: "POST", body: JSON.stringify(data) }),
+  listVoicemails: () => request<any[]>("/calls/voicemails"),
+  saveVoicemail: (formData: FormData) =>
+    request<any>("/calls/voicemails", { method: "POST", body: formData }),
   listInboundRoutes: () => request<InboundRoute[]>("/assistant/inbound-routes"),
   createInboundRoute: (data: {
     phone_number: string;
@@ -465,14 +535,46 @@ export const api = {
     greeting_en?: string;
     greeting_hi?: string;
     greeting_kn?: string;
+    handoff_phone_number?: string;
+    answer_mode?: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY";
+    ring_timeout_seconds?: number;
+    voicemail_enabled?: boolean;
+    enable_recording?: boolean;
+    ai_disclosure_enabled?: boolean;
   }) =>
     request<InboundRoute>("/assistant/inbound-routes", {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  updateInboundRoute: (
+    routeId: string,
+    data: {
+      language?: "en" | "hi" | "kn";
+      greeting_en?: string;
+      greeting_hi?: string;
+      greeting_kn?: string;
+      handoff_phone_number?: string | null;
+      answer_mode?: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY";
+      ring_timeout_seconds?: number;
+      voicemail_enabled?: boolean;
+      enable_recording?: boolean;
+      ai_disclosure_enabled?: boolean;
+      is_active?: boolean;
+    }
+  ) =>
+    request<InboundRoute>(`/assistant/inbound-routes/${encodeURIComponent(routeId)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
   deleteInboundRoute: (routeId: string) =>
     request<{ message: string }>(`/assistant/inbound-routes/${encodeURIComponent(routeId)}`, {
       method: "DELETE",
+    }),
+  getAiCapabilities: () => request<AICapabilitiesResponse>("/assistant/ai/capabilities"),
+  runAllAiProviders: (data?: { prompt?: string; language?: string }) =>
+    request<AIRunAllResponse>("/assistant/ai/run-all", {
+      method: "POST",
+      body: JSON.stringify(data || {}),
     }),
   listMessageDispatches: () => request<MessageDispatch[]>("/assistant/dispatches"),
 
@@ -509,5 +611,4 @@ export const api = {
       body: JSON.stringify({ plan_code: planCode }),
     }),
   getUsageSummary: () => request<UsageSummary>("/usage/summary"),
-  getAdminMonitoring: () => request<any>("/admin/monitoring"),
 };

@@ -30,6 +30,7 @@ export default function OnboardingPage() {
   const [voiceType, setVoiceType] = useState<"ai" | "custom">("ai");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isPlayingSample, setIsPlayingSample] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -87,6 +88,7 @@ export default function OnboardingPage() {
 
   const handleCompleteOnboarding = async () => {
     setIsSubmitting(true);
+    setErrorMessage(null);
     try {
       const selectedVoiceFinal = voiceType === "custom" ? "custom" : preferredVoice;
       const res = await api.completeOnboarding({
@@ -102,7 +104,7 @@ export default function OnboardingPage() {
 
       router.push("/dashboard");
     } catch (err: any) {
-      alert(err.message || "Failed to save onboarding preferences.");
+      setErrorMessage(err.message || "Failed to save onboarding preferences.");
     } finally {
       setIsSubmitting(false);
     }
@@ -126,6 +128,12 @@ export default function OnboardingPage() {
           <div className={`h-1.5 rounded-full transition-all ${step >= 2 ? "w-8 bg-brand-600" : "w-3 bg-slate-200 dark:bg-slate-700"}`} />
           <div className={`h-1.5 rounded-full transition-all ${step >= 3 ? "w-8 bg-brand-600" : "w-3 bg-slate-200 dark:bg-slate-700"}`} />
         </div>
+
+        {errorMessage && (
+          <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+            {errorMessage}
+          </div>
+        )}
 
         {/* STEP 1: WELCOME & LANGUAGE */}
         {step === 1 && (

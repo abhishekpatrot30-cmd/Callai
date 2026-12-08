@@ -151,8 +151,63 @@ export interface InboundRoute {
   greeting_en: string;
   greeting_hi: string;
   greeting_kn: string;
+  handoff_phone_number?: string | null;
+  answer_mode?: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY";
+  ring_timeout_seconds?: number;
+  voicemail_enabled?: boolean;
+  enable_recording: boolean;
+  ai_disclosure_enabled: boolean;
   is_active: boolean;
   created_at: string;
+}
+
+export interface AICapabilityItem {
+  provider: string;
+  display_name: string;
+  configured: boolean;
+  model: string;
+  circuit_state: string;
+  healthy: boolean;
+  latency_ms?: number | null;
+  consecutive_failures?: number;
+  cooldown_remaining_seconds?: number;
+  last_error?: string | null;
+  last_checked_at?: string | null;
+  supports_text?: boolean;
+  supports_streaming?: boolean;
+  supports_stt?: boolean;
+  supports_tts?: boolean;
+  supports_realtime_audio?: boolean;
+  notes?: string;
+}
+
+export interface AICapabilitiesResponse {
+  preferred_order: string[];
+  providers: AICapabilityItem[];
+  checked_at?: string;
+}
+
+export interface AIRunProviderResult {
+  provider: string;
+  display_name: string;
+  configured: boolean;
+  model: string;
+  healthy: boolean;
+  chat_ok: boolean;
+  circuit_state: string;
+  latency_ms?: number | null;
+  cooldown_remaining_seconds?: number;
+  last_error?: string | null;
+  sample_reply?: string | null;
+}
+
+export interface AIRunAllResponse {
+  preferred_order: string[];
+  providers: AICapabilityItem[];
+  results: AIRunProviderResult[];
+  test_prompt: string;
+  test_reply: string;
+  test_provider: string;
 }
 
 export interface MessageDispatch {

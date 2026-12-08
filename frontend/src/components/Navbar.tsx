@@ -12,7 +12,6 @@ import {
   Calendar,
   History,
   Users,
-  Shield,
   Menu,
   X,
   LogOut,
@@ -23,7 +22,7 @@ import {
 } from "lucide-react";
 
 export default function Navbar() {
-  const { user, logout, isAdmin } = useAuth();
+  const { user, logout } = useAuth();
   const pathname = usePathname();
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [isDark, setIsDark] = useState(false);
@@ -68,20 +67,14 @@ export default function Navbar() {
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     { href: "/calls", label: "Calls", icon: PhoneCall },
     { href: "/contacts", label: "Contacts", icon: Users },
-    { href: "/composer", label: "AI Composer", icon: Sparkles },
     { href: "/voices", label: "Voice Studio", icon: Mic },
     { href: "/schedules", label: "Schedules", icon: Calendar },
     { href: "/automations", label: "Automations", icon: Zap },
     { href: "/history", label: "Call History", icon: History },
   ];
 
-  if (isAdmin) {
-    navLinks.push({ href: "/admin", label: "Admin Panel", icon: Shield });
-  }
-
   const publicLinks = [
     { href: "/#top", label: "Home" },
-    { href: "/#how-it-works", label: "How It Works" },
     { href: "/#features", label: "Features" },
   ];
 
@@ -97,15 +90,12 @@ export default function Navbar() {
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="font-extrabold text-lg tracking-tight text-slate-900 dark:text-white">
-                  CallMate<span className="text-brand-600 dark:text-brand-400">.AI</span>
-                </span>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded-full bg-brand-100 text-brand-700 dark:bg-brand-950 dark:text-brand-300 border border-brand-200 dark:border-brand-800">
-                  India
+                <span className="font-extrabold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white">
+                  Ai-personalcallassistant
                 </span>
               </div>
               <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium -mt-0.5">
-                Your Personal AI Call Assistant
+                Personal AI Call Assistant
               </p>
             </div>
           </Link>

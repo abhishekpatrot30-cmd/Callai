@@ -80,7 +80,7 @@ export default function RegisterPage() {
       };
 
       const data = await api.register(payload);
-      login(data.access_token, data.user);
+      login(data.access_token, data.user, data.refresh_token);
 
       // Route to Email verification page with email prepopulated
       router.push(`/verify-email?email=${encodeURIComponent(payload.email)}`);

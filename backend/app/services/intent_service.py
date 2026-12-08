@@ -1,13 +1,10 @@
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
-
-from backend.app.core.config import settings
+from backend.app.services.ai_service import AIService
 from backend.app.services.automation_service import get_tzinfo
 
 
@@ -39,6 +36,7 @@ class ParsedIntent:
     day_of_month: Optional[int] = None
     topic: Optional[str] = None
     tone: str = "polite"
+    extra: Dict[str, Any] = field(default_factory=dict)
 
 
 def detect_input_language(text: str, default_lang: str = "en") -> str:
@@ -135,6 +133,13 @@ def _resolve_scheduled_datetime(
 
 
 def _extract_contact_query(text: str) -> Optional[str]:
+    # Direct phone number mention (e.g. "Call +919876543210 tomorrow")
+    phone_m = re.search(r"(\+?\d[\d\s\-]{7,16}\d)", text)
+    if phone_m:
+        digits = re.sub(r"[^\d+]", "", phone_m.group(1))
+        if len(re.sub(r"\D", "", digits)) >= 7:
+            return digits
+
     # English: "call Rahul tomorrow...", "email Rahul...", "sms Meera...", "find Rahul"
     patterns = [
         r"(?:call|dial|phone|remind|ring|find|search(?:\s+contact)?|email|mail|sms|text)\s+(?:to\s+)?([A-Za-z][A-Za-z0-9_.\-]{1,40}(?:\s+[A-Za-z][A-Za-z0-9_.\-]{1,30})?)",
@@ -145,7 +150,7 @@ def _extract_contact_query(text: str) -> Optional[str]:
         "me", "my", "tomorrow", "today", "weekly", "daily", "monthly", "a", "an", "the",
         "customer", "reminder", "contact", "contacts", "upcoming", "calls", "call", "please",
         "in", "at", "on", "for", "about", "with", "regarding", "saying", "asking", "to",
-        "message", "email", "sms", "kannada", "hindi", "english",
+        "message", "email", "sms", "kannada", "hindi", "english", "all", "list", "show",
     }
     for idx, pat in enumerate(patterns):
         m = re.search(pat, text, flags=re.IGNORECASE if idx == 0 else 0)
@@ -213,8 +218,169 @@ class IntentService:
         ):
             return ParsedIntent(intent="LIST_UPCOMING_CALLS", language=detected_lang, target_language=target_lang)
 
+        if any(
+            kw in lower
+            for kw in (
+                "show contacts",
+                "show my contacts",
+                "list contacts",
+                "list my contacts",
+                "all contacts",
+                "how many contacts",
+                "संपर्क दिखा",
+                "मेरे संपर्क",
+                "ಸಂಪರ್ಕಗಳನ್ನು ತೋರಿಸಿ",
+            )
+        ):
+            return ParsedIntent(intent="LIST_CONTACTS", language=detected_lang, target_language=target_lang)
+
+        if any(
+            kw in lower
+            for kw in (
+                "call history",
+                "recent calls",
+                "past calls",
+                "call logs",
+                "show call log",
+                "कॉल इतिहास",
+                "ಕರೆ ಇತಿಹಾಸ",
+            )
+        ):
+            return ParsedIntent(intent="CALL_HISTORY", language=detected_lang, target_language=target_lang)
+
+        if any(
+            kw in lower
+            for kw in (
+                "my plan",
+                "my subscription",
+                "my usage",
+                "remaining credits",
+                "usage summary",
+                "show usage",
+            )
+        ):
+            return ParsedIntent(intent="GET_USAGE_AND_PLAN", language=detected_lang, target_language=target_lang)
+
         if any(kw in lower for kw in ("show my automations", "list automations", "my automations")):
             return ParsedIntent(intent="LIST_AUTOMATIONS", language=detected_lang, target_language=target_lang)
+
+        # Save approved memory instruction via prompt
+        mem_m = re.match(
+            r"^(?:please\s+)?(?:remember(?:\s+that)?|save\s+memory(?:\s*:)?|save\s+instruction(?:\s*:)?)\s+(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if mem_m and mem_m.group(1).strip():
+            mem_content = mem_m.group(1).strip()
+            slug = re.sub(r"[^a-z0-9]+", "_", mem_content.lower()).strip("_")[:40] or "custom_note"
+            return ParsedIntent(
+                intent="SAVE_MEMORY",
+                language=detected_lang,
+                target_language=target_lang,
+                topic=mem_content[:500],
+                extra={"memory_key": slug, "memory_content": mem_content[:500], "category": "instruction"},
+            )
+
+        # Update user preferences via prompt (language / assistant name / style)
+        if any(
+            kw in lower
+            for kw in (
+                "change my language",
+                "switch my language",
+                "set my language",
+                "change language",
+                "switch language",
+                "set language",
+                "rename assistant",
+                "change assistant name",
+                "set assistant name",
+                "set tone to",
+                "change tone to",
+                "communication style to",
+            )
+        ):
+            pref_updates: Dict[str, Any] = {}
+            if any(w in lower for w in ("kannada", "ಕನ್ನಡ")):
+                pref_updates["preferred_language"] = "kn"
+            elif any(w in lower for w in ("hindi", "हिंदी", "हिन्दी")):
+                pref_updates["preferred_language"] = "hi"
+            elif any(w in lower for w in ("english", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್")):
+                pref_updates["preferred_language"] = "en"
+
+            name_m = re.search(r"assistant\s+name\s+to\s+([A-Za-z0-9 _\-]{2,40})|rename\s+assistant\s+to\s+([A-Za-z0-9 _\-]{2,40})", text, flags=re.IGNORECASE)
+            if name_m:
+                new_name = (name_m.group(1) or name_m.group(2) or "").strip()
+                if new_name:
+                    pref_updates["assistant_name"] = new_name
+
+            for style_opt in ("polite", "formal", "friendly", "concise"):
+                if style_opt in lower:
+                    pref_updates["communication_style"] = style_opt
+                    break
+
+            if pref_updates:
+                return ParsedIntent(
+                    intent="UPDATE_PREFERENCE",
+                    language=detected_lang,
+                    target_language=pref_updates.get("preferred_language", target_lang),
+                    extra=pref_updates,
+                )
+
+        # Add contact via prompt: "Add contact Rahul +919876543210"
+        add_c_m = re.match(
+            r"^(?:please\s+)?(?:add|create|save)\s+(?:a\s+)?contact\s+(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if add_c_m:
+            rest = add_c_m.group(1).strip()
+            phone_m = re.search(r"(\+?\d[\d\s\-]{7,16}\d)", rest)
+            email_m = re.search(r"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})", rest)
+            raw_phone = re.sub(r"[^\d+]", "", phone_m.group(1)) if phone_m else ""
+            raw_email = email_m.group(1).strip() if email_m else None
+            name_clean = rest
+            if phone_m:
+                name_clean = name_clean.replace(phone_m.group(1), "")
+            if email_m:
+                name_clean = name_clean.replace(email_m.group(1), "")
+            name_clean = re.sub(r"[\s,|:\-]+$", "", name_clean).strip()
+            name_clean = re.sub(r"^[\s,|:\-]+", "", name_clean).strip()
+            return ParsedIntent(
+                intent="ADD_CONTACT",
+                language=detected_lang,
+                target_language=target_lang,
+                extra={
+                    "name": name_clean[:100],
+                    "phone": raw_phone,
+                    "email": raw_email,
+                },
+            )
+
+        # Prevent casual/explanatory questions from falsely triggering action handlers
+        has_time_hint = bool(re.search(r"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)|tomorrow|today|कल|ನಾಳೆ)\b", lower))
+        has_phone_digits = bool(re.search(r"\+?\d[\d\s\-]{7,16}\d", text))
+        starts_as_action = bool(
+            re.match(
+                r"^(?:please\s+)?(?:call|dial|schedule|send|email|mail|sms|text|find|search|create|add|save|prepare|draft|write|generate|compose|remind)\b",
+                lower,
+            )
+        )
+        is_conversational_inquiry = (
+            not has_time_hint
+            and not has_phone_digits
+            and not starts_as_action
+            and (
+                text.endswith("?")
+                or bool(
+                    re.match(
+                        r"^(?:hi|hello|hey|namaste|good\s+(?:morning|afternoon|evening)|what|who|why|how|where|when|explain|tell\s+me|can\s+you\s+(?:explain|tell|help|chat|talk)|do\s+you|are\s+you)\b",
+                        lower,
+                    )
+                )
+            )
+        )
+        if is_conversational_inquiry:
+            return ParsedIntent(intent="GENERAL_HELP", language=detected_lang, target_language=target_lang)
 
         if any(kw in lower for kw in ("send email", "send an email", "email ", "mail to ")):
             return ParsedIntent(
@@ -234,7 +400,23 @@ class IntentService:
                 topic=_extract_topic(text) or text[:200],
             )
 
-        if any(kw in lower for kw in ("prepare a", "draft a", "follow-up message", "followup message", "write a message", "संदेश तैयार", "ಸಂದೇಶ ತಯಾರಿಸಿ")):
+        if any(
+            kw in lower
+            for kw in (
+                "prepare a",
+                "draft a",
+                "generate a",
+                "create a message",
+                "compose a",
+                "follow-up message",
+                "followup message",
+                "write a message",
+                "write a hindi",
+                "write a kannada",
+                "संदेश तैयार",
+                "ಸಂದೇಶ ತಯಾರಿಸಿ",
+            )
+        ):
             return ParsedIntent(
                 intent="DRAFT_MESSAGE",
                 language=detected_lang,
@@ -304,45 +486,37 @@ class IntentService:
                 contact_query=_extract_contact_query(text),
             )
 
-        # Optional OpenAI fallback classification outside test mode
-        is_test_mode = settings.APP_ENV.lower() in ("test", "testing") or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-        if settings.OPENAI_API_KEY and not is_test_mode:
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    prompt = (
-                        "Classify this CallMate AI command into JSON with keys: "
-                        "intent (one of SCHEDULE_CALL, CREATE_AUTOMATION, LIST_UPCOMING_CALLS, "
-                        "EXPLAIN_FAILED_CALL, FIND_CONTACT, DRAFT_MESSAGE, LIST_AUTOMATIONS, GENERAL_HELP), "
-                        "contact_query (string or null), target_language ('en'|'hi'|'kn'), "
-                        "frequency ('ONCE'|'DAILY'|'WEEKLY'|'MONTHLY'|null), topic (string or null). "
-                        f"Command: {text}"
-                    )
-                    resp = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                        json={
-                            "model": settings.OPENAI_MODEL,
-                            "messages": [{"role": "user", "content": prompt}],
-                            "temperature": 0.1,
-                            "response_format": {"type": "json_object"},
-                        },
-                    )
-                    if resp.status_code == 200:
-                        raw = json.loads(resp.json()["choices"][0]["message"]["content"])
-                        ai_intent = str(raw.get("intent") or "GENERAL_HELP").upper()
-                        scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
-                        return ParsedIntent(
-                            intent=ai_intent,
-                            language=detected_lang,
-                            target_language=(raw.get("target_language") or target_lang),
-                            contact_query=raw.get("contact_query") or _extract_contact_query(text),
-                            scheduled_time_utc=scheduled_utc,
-                            run_time_hour=hour,
-                            run_time_minute=minute,
-                            frequency=raw.get("frequency"),
-                            topic=raw.get("topic"),
-                        )
-            except Exception:
-                pass
+        # Optional Gemini / OpenAI fallback classification outside test mode
+        prompt = (
+            "Classify this CallMate AI command into JSON with keys: "
+            "intent (one of SCHEDULE_CALL, CREATE_AUTOMATION, SEND_EMAIL, SEND_SMS, "
+            "LIST_UPCOMING_CALLS, EXPLAIN_FAILED_CALL, FIND_CONTACT, LIST_CONTACTS, "
+            "CALL_HISTORY, GET_USAGE_AND_PLAN, DRAFT_MESSAGE, LIST_AUTOMATIONS, GENERAL_HELP), "
+            "contact_query (string or null), target_language ('en'|'hi'|'kn'), "
+            "frequency ('ONCE'|'DAILY'|'WEEKLY'|'MONTHLY'|null), topic (string or null). "
+            f"Command: {text}"
+        )
+        raw_json, _, _ = await AIService.complete_chat(
+            [{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=200,
+            json_mode=True,
+            timeout=10.0,
+        )
+        if raw_json:
+            raw = json.loads(raw_json)
+            ai_intent = str(raw.get("intent") or "GENERAL_HELP").upper()
+            scheduled_utc, hour, minute = _resolve_scheduled_datetime(text, timezone_name)
+            return ParsedIntent(
+                intent=ai_intent,
+                language=detected_lang,
+                target_language=(raw.get("target_language") or target_lang),
+                contact_query=raw.get("contact_query") or _extract_contact_query(text),
+                scheduled_time_utc=scheduled_utc,
+                run_time_hour=hour,
+                run_time_minute=minute,
+                frequency=raw.get("frequency"),
+                topic=raw.get("topic"),
+            )
 
         return ParsedIntent(intent="GENERAL_HELP", language=detected_lang, target_language=target_lang)

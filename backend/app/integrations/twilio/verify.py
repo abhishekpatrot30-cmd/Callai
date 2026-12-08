@@ -84,6 +84,7 @@ class TwilioVerifyClient:
             }
         except TwilioRestException as exc:
             logger.warning(f"[TWILIO VERIFY] Failed to send OTP to {to_phone} (code={exc.code}): {exc.msg}")
+            headers = {"X-Twilio-Error-Code": str(exc.code)} if exc.code is not None else None
             if exc.code == 21608:
                 detail = (
                     f"Twilio Trial account cannot send SMS to unverified number {to_phone}. "
@@ -96,6 +97,7 @@ class TwilioVerifyClient:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=detail,
+                headers=headers,
             )
 
     @classmethod

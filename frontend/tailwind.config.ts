@@ -32,6 +32,9 @@ const config: Config = {
       fontFamily: {
         sans: ["Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "sans-serif"],
       },
+      borderWidth: {
+        3: "3px",
+      },
       boxShadow: {
         glow: "0 0 25px -5px rgba(99, 102, 241, 0.25)",
         "glow-lg": "0 0 40px -10px rgba(99, 102, 241, 0.35)",

@@ -99,6 +99,7 @@ async def init_db() -> None:
                 ("preferred_voice", "VARCHAR(64) DEFAULT 'alloy'", "VARCHAR(64) DEFAULT 'alloy'"),
                 ("custom_role", "VARCHAR(64)", "VARCHAR(64)"),
                 ("allowed_modules", "TEXT", "TEXT"),
+                ("token_version", "INTEGER DEFAULT 1 NOT NULL", "INTEGER DEFAULT 1 NOT NULL"),
             ],
         )
 
@@ -112,6 +113,8 @@ async def init_db() -> None:
                 ("next_retry_at", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE"),
                 ("telephony_session_id", "VARCHAR(128)", "VARCHAR(128)"),
                 ("rescheduled_from_id", "INTEGER REFERENCES call_schedules(id)", "INTEGER"),
+                ("call_purpose", "VARCHAR(255)", "VARCHAR(255)"),
+                ("ai_instructions", "TEXT", "TEXT"),
             ],
         )
 
@@ -125,6 +128,11 @@ async def init_db() -> None:
                 ("recipient_phone", "VARCHAR(32) DEFAULT ''", "VARCHAR(32) DEFAULT ''"),
                 ("telephony_provider", "VARCHAR(64) DEFAULT 'mock'", "VARCHAR(64) DEFAULT 'mock'"),
                 ("telephony_call_sid", "VARCHAR(128)", "VARCHAR(128)"),
+                ("direction", "VARCHAR(16) DEFAULT 'OUTBOUND'", "VARCHAR(16) DEFAULT 'OUTBOUND'"),
+                ("call_outcome", "VARCHAR(32)", "VARCHAR(32)"),
+                ("call_purpose", "VARCHAR(255)", "VARCHAR(255)"),
+                ("ai_provider_used", "VARCHAR(64)", "VARCHAR(64)"),
+                ("recording_disclosed", "BOOLEAN DEFAULT 0", "BOOLEAN DEFAULT FALSE"),
                 ("duration_seconds", "FLOAT DEFAULT 0.0", "FLOAT DEFAULT 0.0"),
                 ("failure_reason", "TEXT", "TEXT"),
                 ("transcript", "TEXT", "TEXT"),
@@ -143,6 +151,17 @@ async def init_db() -> None:
                 ("is_approved", "BOOLEAN DEFAULT 0", "BOOLEAN DEFAULT FALSE"),
                 ("approved_at", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE"),
                 ("approval_notes", "TEXT", "TEXT"),
+            ],
+        )
+
+        await _ensure_columns(
+            conn,
+            is_sqlite,
+            "inbound_routes",
+            [
+                ("handoff_phone_number", "VARCHAR(32)", "VARCHAR(32)"),
+                ("enable_recording", "BOOLEAN DEFAULT 0", "BOOLEAN DEFAULT FALSE"),
+                ("ai_disclosure_enabled", "BOOLEAN DEFAULT 1", "BOOLEAN DEFAULT TRUE"),
             ],
         )
 

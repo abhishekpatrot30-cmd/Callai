@@ -46,3 +46,5 @@ class AISuggestionResponse(BaseModel):
     tone: str
     character_count: int
     estimated_audio_duration_seconds: float
+    ai_provider: Optional[str] = None
+    provider_note: Optional[str] = None

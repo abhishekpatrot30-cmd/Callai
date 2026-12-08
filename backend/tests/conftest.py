@@ -17,6 +17,7 @@ from backend.app.core.database import Base, get_db
 import backend.app.models  # Ensure all models are registered in Base.metadata
 from backend.app.main import app
 from backend.app.core.config import settings
+from backend.app.services.ai_provider_manager import ai_provider_manager
 
 TEST_DB_URL = "sqlite+aiosqlite:///./test_callmate.db"
 
@@ -35,13 +36,16 @@ TestSessionLocal = async_sessionmaker(
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def setup_test_db():
-    # Disable outbound SMTP, Twilio Verify, commercial Twilio Calls, and OpenAI network calls during automated tests
+    # Disable outbound SMTP, Twilio Verify, commercial Twilio Calls, and external AI keys during automated tests
     original_smtp_host = settings.SMTP_HOST
     original_twilio_verify_sid = settings.TWILIO_VERIFY_SERVICE_SID
     original_telephony_provider = settings.TELEPHONY_PROVIDER
     original_telephony_sid = settings.TELEPHONY_ACCOUNT_SID
     original_telephony_token = settings.TELEPHONY_AUTH_TOKEN
     original_openai_key = settings.OPENAI_API_KEY
+    original_gemini_key = settings.GEMINI_API_KEY
+    original_anthropic_key = settings.ANTHROPIC_API_KEY
+    original_ai_provider = settings.AI_PROVIDER
 
     settings.SMTP_HOST = ""
     settings.TWILIO_VERIFY_SERVICE_SID = ""
@@ -49,6 +53,10 @@ async def setup_test_db():
     settings.TELEPHONY_ACCOUNT_SID = ""
     settings.TELEPHONY_AUTH_TOKEN = ""
     settings.OPENAI_API_KEY = ""
+    settings.GEMINI_API_KEY = ""
+    settings.ANTHROPIC_API_KEY = ""
+    settings.AI_PROVIDER = "auto"
+    ai_provider_manager.reset_state()
 
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
@@ -60,6 +68,10 @@ async def setup_test_db():
     settings.TELEPHONY_ACCOUNT_SID = original_telephony_sid
     settings.TELEPHONY_AUTH_TOKEN = original_telephony_token
     settings.OPENAI_API_KEY = original_openai_key
+    settings.GEMINI_API_KEY = original_gemini_key
+    settings.ANTHROPIC_API_KEY = original_anthropic_key
+    settings.AI_PROVIDER = original_ai_provider
+    ai_provider_manager.reset_state()
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     await test_engine.dispose()

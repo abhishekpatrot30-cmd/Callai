@@ -48,7 +48,10 @@ export default function LiveCallsPage() {
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [selectedMessageId, setSelectedMessageId] = useState<number | "">("");
   const [selectedLanguage, setSelectedLanguage] = useState<"en" | "hi" | "kn">("en");
+  const [callPurpose, setCallPurpose] = useState("");
+  const [aiInstructions, setAiInstructions] = useState("");
   const [isDialingOutbound, setIsDialingOutbound] = useState(false);
+  const [explicitConsentConfirmed, setExplicitConsentConfirmed] = useState(true);
   const [isLoadingContacts, setIsLoadingContacts] = useState(true);
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
 
@@ -256,6 +259,13 @@ export default function LiveCallsPage() {
       setStatusMessage({ type: "error", text: "Please select a contact before placing an outbound call." });
       return;
     }
+    if (!explicitConsentConfirmed) {
+      setStatusMessage({
+        type: "error",
+        text: "Please confirm outbound recipient consent authorization before placing an AI call.",
+      });
+      return;
+    }
     setIsDialingOutbound(true);
     setStatusMessage(null);
     try {
@@ -265,6 +275,10 @@ export default function LiveCallsPage() {
         timezone: user?.timezone || "Asia/Kolkata",
         language: selectedLanguage,
         voice_identifier: user?.preferred_voice || "alloy",
+        call_purpose: callPurpose.trim() || undefined,
+        ai_instructions: aiInstructions.trim() || undefined,
+        consent_confirmed: true,
+        consent_channel: "EXPLICIT_UI_CONSENT",
       });
       setStatusMessage({
         type: "success",
@@ -308,8 +322,12 @@ export default function LiveCallsPage() {
         contact_id: selectedContact.id,
         scheduled_time: utcIso,
         timezone: userTz,
+        call_purpose: callPurpose.trim() || undefined,
+        ai_instructions: aiInstructions.trim() || undefined,
         language: selectedLanguage,
-        voice_identifier: user?.preferred_voice || "alloy"
+        voice_identifier: user?.preferred_voice || "alloy",
+        consent_confirmed: explicitConsentConfirmed,
+        consent_channel: explicitConsentConfirmed ? "EXPLICIT_UI_CONSENT" : "WEB_PORTAL",
       });
 
       setBookedSlot(slot);
@@ -435,9 +453,18 @@ export default function LiveCallsPage() {
 
             {!callActive && selectedContact && (
               <>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={explicitConsentConfirmed}
+                    onChange={(e) => setExplicitConsentConfirmed(e.target.checked)}
+                    className="rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Consent Authorized</span>
+                </label>
                 <button
                   type="button"
-                  disabled={isDialingOutbound}
+                  disabled={isDialingOutbound || !explicitConsentConfirmed}
                   onClick={handleDialOutboundNow}
                   className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs disabled:opacity-50"
                 >
@@ -467,6 +494,35 @@ export default function LiveCallsPage() {
           >
             {statusMessage.type === "success" ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
             <span>{statusMessage.text}</span>
+          </div>
+        )}
+
+        {!isLoadingContacts && selectedContact && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Call Purpose (spoken opening & dashboard label)
+              </label>
+              <input
+                type="text"
+                value={callPurpose}
+                onChange={(e) => setCallPurpose(e.target.value)}
+                placeholder="e.g. Confirm appointment slot or payment follow-up"
+                className="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                AI Instructions (multi-provider voice guardrails)
+              </label>
+              <input
+                type="text"
+                value={aiInstructions}
+                onChange={(e) => setAiInstructions(e.target.value)}
+                placeholder="e.g. Ask for preferred callback time if unavailable"
+                className="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+              />
+            </div>
           </div>
         )}
 

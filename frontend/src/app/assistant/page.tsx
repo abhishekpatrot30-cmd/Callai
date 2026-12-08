@@ -41,11 +41,8 @@ export default function AssistantPage() {
         <main className="flex-1 min-w-0 space-y-5">
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Personal AI Communication Assistant
+              AI Assistant
             </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Schedule calls, inspect upcoming queues, explain call failures, or draft messages in English, Hindi, or Kannada.
-            </p>
           </div>
           <AssistantChat preference={preference} />
         </main>

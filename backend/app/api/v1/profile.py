@@ -42,7 +42,13 @@ async def update_my_profile(
     if profile_in.preferred_language is not None:
         current_user.preferred_language = profile_in.preferred_language
     if profile_in.timezone is not None:
-        current_user.timezone = profile_in.timezone
+        tz_val = "Asia/Kolkata" if profile_in.timezone.strip().upper() in ("IST", "INDIA STANDARD TIME", "INDIA STANDARD TIME (IST)") else profile_in.timezone.strip()
+        current_user.timezone = tz_val
+        from backend.app.models.assistant import UserPreference
+        pref_res = await db.execute(select(UserPreference).where(UserPreference.user_id == current_user.id))
+        pref = pref_res.scalars().first()
+        if pref:
+            pref.timezone = tz_val
     if profile_in.notification_preferences is not None:
         current_user.notification_preferences = profile_in.notification_preferences
     if profile_in.allow_profile_sharing is not None:
@@ -79,6 +85,8 @@ async def change_password(
         )
     
     current_user.hashed_password = get_password_hash(payload.new_password)
+    if getattr(payload, "revoke_other_sessions", False):
+        current_user.token_version = (getattr(current_user, "token_version", 1) or 1) + 1
     await db.commit()
     
     await AuditService.log_action(

@@ -130,7 +130,7 @@ async def test_superadmin_notified_on_register_and_login(client: AsyncClient, mo
     monkeypatch.setattr(settings, "SUPERADMIN_EMAIL", "superadmin@example.com")
     monkeypatch.setattr("backend.app.services.communication_service.aiosmtplib.send", fake_smtp_send)
 
-    # 1. Register triggers verification email + superadmin registration notification
+    # 1. Register sends verification email to user ONLY, never leaking registration details to admin
     reg_res = await client.post("/api/v1/auth/register", json={
         "email": "notify.user@example.com",
         "password": "SecurePassword123!",
@@ -140,14 +140,15 @@ async def test_superadmin_notified_on_register_and_login(client: AsyncClient, mo
     })
     assert reg_res.status_code == 201, reg_res.text
 
+    user_verifications = [m for m in sent_emails if m["To"] == "notify.user@example.com"]
+    assert len(user_verifications) >= 1
     reg_admin_alerts = [
         m for m in sent_emails
         if m["To"] == "superadmin@example.com" and "New User Registration" in m["Subject"]
     ]
-    assert len(reg_admin_alerts) == 1
-    assert "notify.user@example.com" in reg_admin_alerts[0].get_body(preferencelist=("plain",)).get_content()
+    assert len(reg_admin_alerts) == 0
 
-    # 2. Login triggers superadmin login alert notification
+    # 2. Login does NOT expose user login details to admin mailbox
     login_res = await client.post("/api/v1/auth/login", json={
         "identifier": "notify.user@example.com",
         "password": "SecurePassword123!"
@@ -158,8 +159,7 @@ async def test_superadmin_notified_on_register_and_login(client: AsyncClient, mo
         m for m in sent_emails
         if m["To"] == "superadmin@example.com" and "User Login Alert" in m["Subject"]
     ]
-    assert len(login_admin_alerts) == 1
-    assert "notify.user@example.com" in login_admin_alerts[0].get_body(preferencelist=("plain",)).get_content()
+    assert len(login_admin_alerts) == 0
 
 
 @pytest.mark.asyncio

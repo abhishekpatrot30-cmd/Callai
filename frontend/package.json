@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3000",
+    "dev": "node scripts/start-dev.mjs",
+    "dev:https": "node scripts/start-dev.mjs --https",
     "build": "next build",
     "start": "next start"
   },

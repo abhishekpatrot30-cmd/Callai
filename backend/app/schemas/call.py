@@ -25,6 +25,10 @@ class CallScheduleCreate(BaseModel):
     timezone: str = Field(default="Asia/Kolkata")
     language: str = Field(default="en", pattern="^(en|hi|kn)$")
     voice_identifier: str = Field(default="alloy")
+    call_purpose: Optional[str] = Field(default=None, max_length=255)
+    ai_instructions: Optional[str] = Field(default=None, max_length=2000)
+    consent_confirmed: bool = False
+    consent_channel: Optional[str] = None
 
 
 class CallDialNowRequest(BaseModel):
@@ -34,6 +38,10 @@ class CallDialNowRequest(BaseModel):
     timezone: str = Field(default="Asia/Kolkata")
     language: str = Field(default="en", pattern="^(en|hi|kn)$")
     voice_identifier: str = Field(default="alloy")
+    call_purpose: Optional[str] = Field(default=None, max_length=255)
+    ai_instructions: Optional[str] = Field(default=None, max_length=2000)
+    consent_confirmed: bool = False
+    consent_channel: Optional[str] = None
 
 
 class CallScheduleUpdate(BaseModel):
@@ -41,6 +49,8 @@ class CallScheduleUpdate(BaseModel):
     timezone: Optional[str] = None
     language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
     voice_identifier: Optional[str] = None
+    call_purpose: Optional[str] = Field(default=None, max_length=255)
+    ai_instructions: Optional[str] = Field(default=None, max_length=2000)
     status: Optional[CallStatus] = None
 
 
@@ -72,6 +82,8 @@ class CallScheduleResponse(BaseModel):
     status: CallStatus
     language: str
     voice_identifier: str
+    call_purpose: Optional[str] = None
+    ai_instructions: Optional[str] = None
     attempts_count: int
     max_attempts: int = 3
     telephony_session_id: Optional[str] = None
@@ -93,9 +105,17 @@ class CallLogResponse(BaseModel):
     audio_asset_id: Optional[int] = None
     language: Optional[str] = "en"
     recipient_phone: str
+    direction: str = "OUTBOUND"
     telephony_provider: str
     telephony_call_sid: Optional[str] = None
     status: CallStatus
+    call_outcome: Optional[str] = None
+    call_purpose: Optional[str] = None
+    ai_provider_used: Optional[str] = None
+    recording_disclosed: bool = False
+    voicemail_url: Optional[str] = None
+    voicemail_duration_seconds: Optional[float] = None
+    voicemail_saved: bool = False
     duration_seconds: float
     failure_reason: Optional[str] = None
     transcript: Optional[str] = None

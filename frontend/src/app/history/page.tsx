@@ -227,7 +227,10 @@ export default function HistoryPage() {
       setPlayingLogId(log.id);
       window.speechSynthesis.speak(utterance);
     } else {
-      alert("In-browser audio synthesis is not supported on this device.");
+      setStatusMessage({
+        type: "error",
+        text: "In-browser speech playback is not supported on this device.",
+      });
     }
   };
 
@@ -408,6 +411,7 @@ export default function HistoryPage() {
             {[
               { value: "ALL", label: "All" },
               { value: "COMPLETED", label: "Completed" },
+              { value: "MISSED", label: "Missed" },
               { value: "FAILED", label: "Failed" },
               { value: "SCHEDULED", label: "Scheduled" },
             ].map((tab) => (

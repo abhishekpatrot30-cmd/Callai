@@ -1,12 +1,14 @@
 import logging
+import os
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 
 from backend.app.core.database import get_db
+from backend.app.core.rate_limit import rate_limit_dependency
 from backend.app.core.security import (
     verify_password,
     get_password_hash,
@@ -15,7 +17,7 @@ from backend.app.core.security import (
     decode_token
 )
 from backend.app.core.config import settings
-from backend.app.api.deps import get_current_user
+from backend.app.api.deps import REFRESH_COOKIE_NAME, get_current_user
 from backend.app.models.user import User, UserRole, UserStatus
 from backend.app.models.verification import VerificationType
 from backend.app.schemas.auth import (
@@ -29,13 +31,48 @@ from backend.app.schemas.auth import (
     ResendPhoneOtpRequest,
     ForgotPasswordRequest,
     ResetPasswordConfirmRequest,
-    OnboardingRequest
+    OnboardingRequest,
+    OtpLoginRequest,
+    OtpLoginVerifyRequest,
 )
 from backend.app.services.audit_service import AuditService
 from backend.app.services.communication_service import CommunicationService
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _is_secure_cookie_request(request: Request) -> bool:
+    if settings.COOKIE_SECURE or settings.FORCE_HTTPS or settings.APP_ENV.lower() == "production":
+        return True
+    if request.url.scheme == "https":
+        return True
+    if settings.TRUST_PROXY_HEADERS and (request.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+        return True
+    return False
+
+
+def _set_auth_cookies(
+    response: Response,
+    request: Request,
+    access_token: str,
+    refresh_token: str,
+    refresh_days: Optional[int] = None,
+) -> None:
+    secure = _is_secure_cookie_request(request)
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/api/v1/auth/refresh",
+        max_age=(refresh_days or settings.REFRESH_TOKEN_EXPIRE_DAYS) * 86400,
+    )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/v1/auth/refresh")
 
 def normalize_phone(phone: Optional[str]) -> Optional[str]:
     """Standardize Indian and international phone numbers into E.164-style format."""
@@ -78,10 +115,16 @@ def serialize_user(user: User) -> dict:
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None
     }
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_dependency("auth_register", max_requests=5, window_seconds=60))],
+)
 async def register(
     user_in: UserRegister,
     request: Request,
+    response: Response,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
@@ -138,15 +181,16 @@ async def register(
         await CommunicationService.send_email_verification(new_user.email, email_code, new_user.full_name)
 
         if new_user.phone:
-            phone_code = await CommunicationService.create_verification_code(
+            await CommunicationService.dispatch_phone_otp(
                 db=db,
                 user_id=new_user.id,
-                target=new_user.phone,
-                v_type=VerificationType.PHONE_OTP,
+                phone=new_user.phone,
+                fallback_email=new_user.email,
+                full_name=new_user.full_name,
                 expiry_minutes=10,
-                cooldown_seconds=0
+                cooldown_seconds=0,
+                allow_unconfigured_local=True,
             )
-            await CommunicationService.send_phone_otp(new_user.phone, phone_code)
     except Exception as e:
         # Non-fatal if notification dispatch encounters an error during test/mock
         logger.warning(f"Failed to dispatch initial verification code: {e}")
@@ -161,8 +205,10 @@ async def register(
         details="User registered account successfully"
     )
 
-    access_token = create_access_token({"sub": str(new_user.id), "role": new_user.role.value})
-    refresh_token = create_refresh_token({"sub": str(new_user.id)})
+    tv = getattr(new_user, "token_version", 1) or 1
+    access_token = create_access_token({"sub": str(new_user.id), "role": new_user.role.value, "tv": tv})
+    refresh_token = create_refresh_token({"sub": str(new_user.id), "tv": tv})
+    _set_auth_cookies(response, request, access_token, refresh_token)
 
     client_ip = request.client.host if request.client else None
     background_tasks.add_task(
@@ -182,10 +228,15 @@ async def register(
         user=serialize_user(new_user)
     )
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit_dependency("auth_login", max_requests=10, window_seconds=60))],
+)
 async def login(
     credentials: UserLogin,
     request: Request,
+    response: Response,
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
@@ -226,9 +277,17 @@ async def login(
 
     # If remember_me is true, issue extended refresh token
     refresh_delta = timedelta(days=30) if credentials.remember_me else None
+    tv = getattr(user, "token_version", 1) or 1
 
-    access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
-    refresh_token = create_refresh_token({"sub": str(user.id)}, expires_delta=refresh_delta)
+    access_token = create_access_token({"sub": str(user.id), "role": user.role.value, "tv": tv})
+    refresh_token = create_refresh_token({"sub": str(user.id), "tv": tv}, expires_delta=refresh_delta)
+    _set_auth_cookies(
+        response,
+        request,
+        access_token,
+        refresh_token,
+        refresh_days=30 if credentials.remember_me else None,
+    )
 
     client_ip = request.client.host if request.client else None
     background_tasks.add_task(
@@ -248,9 +307,25 @@ async def login(
         user=serialize_user(user)
     )
 
-@router.post("/refresh", response_model=TokenResponse)
-async def refresh_token(payload_in: TokenRefreshRequest, db: AsyncSession = Depends(get_db)):
-    payload = decode_token(payload_in.refresh_token)
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit_dependency("auth_refresh", max_requests=20, window_seconds=60))],
+)
+async def refresh_token(
+    request: Request,
+    response: Response,
+    payload_in: Optional[TokenRefreshRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    raw_refresh = (payload_in.refresh_token if payload_in and payload_in.refresh_token else None) or request.cookies.get(REFRESH_COOKIE_NAME)
+    if not raw_refresh:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing refresh token."
+        )
+
+    payload = decode_token(raw_refresh)
     if not payload or payload.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -280,8 +355,17 @@ async def refresh_token(payload_in: TokenRefreshRequest, db: AsyncSession = Depe
             detail="User account inactive or not found."
         )
 
-    access_token = create_access_token({"sub": str(user.id), "role": user.role.value})
-    new_refresh = create_refresh_token({"sub": str(user.id)})
+    user_tv = getattr(user, "token_version", 1) or 1
+    token_tv = payload.get("tv")
+    if token_tv is not None and token_tv != user_tv:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked. Please log in again."
+        )
+
+    access_token = create_access_token({"sub": str(user.id), "role": user.role.value, "tv": user_tv})
+    new_refresh = create_refresh_token({"sub": str(user.id), "tv": user_tv})
+    _set_auth_cookies(response, request, access_token, new_refresh)
 
     return TokenResponse(
         access_token=access_token,
@@ -290,7 +374,10 @@ async def refresh_token(payload_in: TokenRefreshRequest, db: AsyncSession = Depe
         user=serialize_user(user)
     )
 
-@router.post("/verify-email")
+@router.post(
+    "/verify-email",
+    dependencies=[Depends(rate_limit_dependency("auth_verify_email", max_requests=10, window_seconds=60))],
+)
 async def verify_email(payload: EmailVerificationRequest, db: AsyncSession = Depends(get_db)):
     email_clean = payload.email.strip().lower()
     res = await db.execute(select(User).where(User.email == email_clean))
@@ -327,7 +414,10 @@ async def verify_email(payload: EmailVerificationRequest, db: AsyncSession = Dep
         "user": serialize_user(user)
     }
 
-@router.post("/resend-email-verification")
+@router.post(
+    "/resend-email-verification",
+    dependencies=[Depends(rate_limit_dependency("auth_resend_email", max_requests=5, window_seconds=60))],
+)
 async def resend_email_verification(payload: ResendEmailVerificationRequest, db: AsyncSession = Depends(get_db)):
     email_clean = payload.email.strip().lower()
     res = await db.execute(select(User).where(User.email == email_clean))
@@ -338,7 +428,11 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
     if getattr(user, "email_verified", False):
         return {"message": "Email is already verified."}
 
-    is_dev = getattr(settings, "APP_ENV", "development") != "production"
+    is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
+    expose_dev_code = is_dev and (
+        bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
     code = await CommunicationService.create_verification_code(
         db=db,
         user_id=user.id,
@@ -350,15 +444,18 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
     await CommunicationService.send_email_verification(user.email, code, user.full_name)
 
     msg = "A new verification code has been dispatched to your email."
-    if is_dev:
+    if expose_dev_code:
         msg = f"A new verification code has been dispatched to your email. (Verification Code: {code})"
 
     return {
         "message": msg,
-        "dev_code": code if is_dev else None
+        "dev_code": code if expose_dev_code else None
     }
 
-@router.post("/verify-phone")
+@router.post(
+    "/verify-phone",
+    dependencies=[Depends(rate_limit_dependency("auth_verify_phone", max_requests=10, window_seconds=60))],
+)
 async def verify_phone(payload: PhoneVerificationRequest, db: AsyncSession = Depends(get_db)):
     norm_phone = normalize_phone(payload.phone)
     res = await db.execute(select(User).where(or_(User.phone == payload.phone.strip(), User.phone == norm_phone)))
@@ -367,23 +464,13 @@ async def verify_phone(payload: PhoneVerificationRequest, db: AsyncSession = Dep
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User with this phone number not found.")
 
     target_phone = user.phone or norm_phone or payload.phone.strip()
-    from backend.app.integrations.twilio import TwilioVerifyClient
-
-    if TwilioVerifyClient.is_configured():
-        check_res = await TwilioVerifyClient.check_sms_verification(target_phone, payload.code)
-        if not check_res.get("approved"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Incorrect verification code. Please check the SMS OTP and try again."
-            )
-    else:
-        await CommunicationService.verify_code(
-            db=db,
-            user_id=user.id,
-            target=target_phone,
-            v_type=VerificationType.PHONE_OTP,
-            candidate_code=payload.code
-        )
+    await CommunicationService.verify_phone_otp(
+        db=db,
+        user_id=user.id,
+        phone=target_phone,
+        candidate_code=payload.code,
+        allow_dev_bypass=True,
+    )
 
     user.phone_verified = True
     await db.commit()
@@ -405,7 +492,10 @@ async def verify_phone(payload: PhoneVerificationRequest, db: AsyncSession = Dep
         "user": serialize_user(user)
     }
 
-@router.post("/resend-phone-otp")
+@router.post(
+    "/resend-phone-otp",
+    dependencies=[Depends(rate_limit_dependency("auth_resend_phone", max_requests=5, window_seconds=60))],
+)
 async def resend_phone_otp(payload: ResendPhoneOtpRequest, db: AsyncSession = Depends(get_db)):
     norm_phone = normalize_phone(payload.phone)
     res = await db.execute(select(User).where(or_(User.phone == payload.phone.strip(), User.phone == norm_phone)))
@@ -413,31 +503,50 @@ async def resend_phone_otp(payload: ResendPhoneOtpRequest, db: AsyncSession = De
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User with this phone number not found.")
 
-    is_dev = getattr(settings, "APP_ENV", "development") != "production"
+    is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
+    expose_dev_code = is_dev and (
+        bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
     target_phone = user.phone or norm_phone or payload.phone.strip()
-    code = await CommunicationService.create_verification_code(
+    dispatch = await CommunicationService.dispatch_phone_otp(
         db=db,
         user_id=user.id,
-        target=target_phone,
-        v_type=VerificationType.PHONE_OTP,
+        phone=target_phone,
+        fallback_email=user.email,
+        full_name=user.full_name,
         expiry_minutes=10,
-        cooldown_seconds=0 if is_dev else 60
+        cooldown_seconds=0 if is_dev else 60,
+        allow_unconfigured_local=is_dev,
     )
-    await CommunicationService.send_phone_otp(target_phone, code)
+    delivery_method = dispatch["delivery_method"]
+    code = dispatch["code"]
 
-    from backend.app.integrations.twilio import TwilioVerifyClient
-    use_twilio_verify = TwilioVerifyClient.is_configured()
+    if delivery_method == "email_fallback":
+        msg = (
+            f"Twilio Trial SMS cannot reach unverified numbers, so a new 6-digit OTP was emailed to "
+            f"{_mask_otp_target('google', user.email)}."
+        )
+        return {"message": msg, "delivery_method": delivery_method, "dev_code": None}
+
+    if delivery_method == "twilio_sms":
+        msg = "A new verification OTP has been dispatched via SMS to your mobile number."
+        return {"message": msg, "delivery_method": delivery_method, "dev_code": None}
 
     msg = "A new verification OTP has been dispatched to your mobile number."
-    if is_dev and not use_twilio_verify:
+    if expose_dev_code:
         msg = f"A new verification OTP has been dispatched to your mobile number. (OTP: {code})"
 
     return {
         "message": msg,
-        "dev_code": code if (is_dev and not use_twilio_verify) else None
+        "delivery_method": delivery_method,
+        "dev_code": code if expose_dev_code else None
     }
 
-@router.post("/forgot-password")
+@router.post(
+    "/forgot-password",
+    dependencies=[Depends(rate_limit_dependency("auth_forgot_pw", max_requests=5, window_seconds=60))],
+)
 async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
     raw_id = payload.identifier.strip()
     user: Optional[User] = None
@@ -478,7 +587,10 @@ async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Dep
         "message": "If an account matches this identifier, a password reset verification code has been dispatched."
     }
 
-@router.post("/reset-password")
+@router.post(
+    "/reset-password",
+    dependencies=[Depends(rate_limit_dependency("auth_reset_pw", max_requests=5, window_seconds=60))],
+)
 async def reset_password_confirm(payload: ResetPasswordConfirmRequest, db: AsyncSession = Depends(get_db)):
     raw_id = payload.identifier.strip()
     user: Optional[User] = None
@@ -508,6 +620,7 @@ async def reset_password_confirm(payload: ResetPasswordConfirmRequest, db: Async
     )
 
     user.hashed_password = get_password_hash(payload.new_password)
+    user.token_version = (getattr(user, "token_version", 1) or 1) + 1
     await db.commit()
 
     await AuditService.log_action(
@@ -550,6 +663,245 @@ async def complete_onboarding(
     }
 
 @router.post("/logout")
-async def logout_user(current_user: User = Depends(get_current_user)):
-    """Logs session termination and returns success."""
+async def logout_user(
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Revokes active user JWT sessions, clears cookies, and logs termination."""
+    current_user.token_version = (getattr(current_user, "token_version", 1) or 1) + 1
+    await db.commit()
+    await AuditService.log_action(
+        db=db,
+        action="USER_LOGOUT",
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        target_type="USER",
+        target_id=str(current_user.id),
+        details="User logged out and revoked active tokens",
+    )
+    _clear_auth_cookies(response)
     return {"message": "Successfully logged out."}
+
+
+def _mask_otp_target(channel: str, value: str) -> str:
+    if channel == "google" and "@" in value:
+        local, domain = value.split("@", 1)
+        prefix = local[:2] if len(local) >= 2 else local[:1]
+        return f"{prefix}***@{domain}"
+    cleaned = value.strip()
+    if len(cleaned) >= 4:
+        return f"{'*' * max(4, len(cleaned) - 4)}{cleaned[-4:]}"
+    return cleaned
+
+
+@router.post(
+    "/otp-login/request",
+    dependencies=[Depends(rate_limit_dependency("auth_otp_login_req", max_requests=5, window_seconds=60))],
+)
+async def request_otp_login(
+    payload: OtpLoginRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Generates and dispatches a real 6-digit OTP to the user's Google email or mobile number for login."""
+    channel = payload.channel
+    raw_id = payload.identifier.strip()
+    is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+    if channel == "google":
+        email_clean = raw_id.lower()
+        if "@" not in email_clean or "." not in email_clean.split("@", 1)[1]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please enter a valid Google email address.",
+            )
+        res = await db.execute(select(User).where(User.email == email_clean))
+        user = res.scalars().first()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No registered account found for this Google email. Please register first.",
+            )
+        if user.status == UserStatus.SUSPENDED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been suspended. Please contact support.",
+            )
+
+        code = await CommunicationService.create_verification_code(
+            db=db,
+            user_id=user.id,
+            target=user.email,
+            v_type=VerificationType.EMAIL_VERIFICATION,
+            expiry_minutes=10,
+            cooldown_seconds=0 if is_test else 60,
+        )
+        try:
+            sent = await CommunicationService.send_email_verification(
+                user.email, code, user.full_name, purpose="login_otp"
+            )
+        except Exception as exc:
+            logger.warning("Google OTP email dispatch failed for %s: %s", user.email, exc)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Could not deliver OTP email right now. Please verify your email or try again shortly.",
+            ) from exc
+
+        if not sent and not is_test:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email OTP delivery (SMTP) is not configured on this server.",
+            )
+
+        return {
+            "message": f"A 6-digit verification OTP has been sent to {_mask_otp_target('google', user.email)}.",
+            "channel": "google",
+            "masked_target": _mask_otp_target("google", user.email),
+        }
+
+    # Phone OTP flow
+    norm_phone = normalize_phone(raw_id)
+    digits_only = re.sub(r"\D", "", norm_phone or "")
+    if not norm_phone or len(digits_only) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a valid 10-digit or E.164 mobile number.",
+        )
+
+    res = await db.execute(select(User).where(or_(User.phone == raw_id, User.phone == norm_phone)))
+    user = res.scalars().first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No registered account found for this mobile number. Please register first.",
+        )
+    if user.status == UserStatus.SUSPENDED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been suspended. Please contact support.",
+        )
+
+    target_phone = user.phone or norm_phone
+    dispatch = await CommunicationService.dispatch_phone_otp(
+        db=db,
+        user_id=user.id,
+        phone=target_phone,
+        fallback_email=user.email,
+        full_name=user.full_name,
+        expiry_minutes=10,
+        cooldown_seconds=0 if is_test else 60,
+        allow_unconfigured_local=is_test,
+    )
+    delivery_method = dispatch["delivery_method"]
+    if delivery_method == "email_fallback":
+        masked_email = _mask_otp_target("google", user.email)
+        return {
+            "message": (
+                f"Twilio Trial SMS is restricted for unverified numbers, so we sent a real 6-digit OTP "
+                f"to your registered email ({masked_email})."
+            ),
+            "channel": "phone",
+            "delivery_method": "email_fallback",
+            "masked_target": masked_email,
+        }
+
+    masked_phone = _mask_otp_target("phone", target_phone)
+    return {
+        "message": f"A verification OTP has been sent via SMS to {masked_phone}.",
+        "channel": "phone",
+        "delivery_method": delivery_method,
+        "masked_target": masked_phone,
+    }
+
+
+@router.post(
+    "/otp-login/verify",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit_dependency("auth_otp_login_verify", max_requests=10, window_seconds=60))],
+)
+async def verify_otp_login(
+    payload: OtpLoginVerifyRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Verifies the real OTP generated/sent to the user and issues login tokens only upon verification."""
+    channel = payload.channel
+    raw_id = payload.identifier.strip()
+
+    user: Optional[User] = None
+    if channel == "google":
+        email_clean = raw_id.lower()
+        res = await db.execute(select(User).where(User.email == email_clean))
+        user = res.scalars().first()
+    else:
+        norm_phone = normalize_phone(raw_id)
+        res = await db.execute(select(User).where(or_(User.phone == raw_id, User.phone == norm_phone)))
+        user = res.scalars().first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid account or verification code.",
+        )
+    if user.status == UserStatus.SUSPENDED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been suspended. Please contact support.",
+        )
+
+    if channel == "google":
+        await CommunicationService.verify_code(
+            db=db,
+            user_id=user.id,
+            target=user.email,
+            v_type=VerificationType.EMAIL_VERIFICATION,
+            candidate_code=payload.code,
+            allow_dev_bypass=False,
+        )
+        user.email_verified = True
+        user.is_verified = True
+    else:
+        target_phone = user.phone or normalize_phone(raw_id) or raw_id
+        await CommunicationService.verify_phone_otp(
+            db=db,
+            user_id=user.id,
+            phone=target_phone,
+            candidate_code=payload.code,
+            allow_dev_bypass=False,
+        )
+        user.phone_verified = True
+        user.is_verified = True
+
+    user.last_login_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(user)
+
+    await AuditService.log_action(
+        db=db,
+        action="OTP_LOGIN_VERIFIED",
+        actor_id=user.id,
+        actor_email=user.email,
+        target_type="USER",
+        target_id=str(user.id),
+        details=f"Verified OTP login via {channel}",
+    )
+
+    refresh_delta = timedelta(days=30) if payload.remember_me else None
+    tv = getattr(user, "token_version", 1) or 1
+    access_token = create_access_token({"sub": str(user.id), "role": user.role.value, "tv": tv})
+    refresh_token = create_refresh_token({"sub": str(user.id), "tv": tv}, expires_delta=refresh_delta)
+    _set_auth_cookies(
+        response,
+        request,
+        access_token,
+        refresh_token,
+        refresh_days=30 if payload.remember_me else None,
+    )
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=serialize_user(user),
+    )

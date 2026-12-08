@@ -72,6 +72,26 @@ class InboundRouteCreate(BaseModel):
     greeting_en: Optional[str] = Field(default=None, max_length=500)
     greeting_hi: Optional[str] = Field(default=None, max_length=500)
     greeting_kn: Optional[str] = Field(default=None, max_length=500)
+    handoff_phone_number: Optional[str] = Field(default=None, max_length=32)
+    answer_mode: str = Field(default="ALWAYS_AI", pattern="^(AI_AFTER_RING|ALWAYS_AI|VOICEMAIL_ONLY)$")
+    ring_timeout_seconds: int = Field(default=15, ge=5, le=60)
+    voicemail_enabled: bool = True
+    enable_recording: bool = False
+    ai_disclosure_enabled: bool = True
+
+
+class InboundRouteUpdate(BaseModel):
+    language: Optional[str] = Field(default=None, pattern="^(en|hi|kn)$")
+    greeting_en: Optional[str] = Field(default=None, max_length=500)
+    greeting_hi: Optional[str] = Field(default=None, max_length=500)
+    greeting_kn: Optional[str] = Field(default=None, max_length=500)
+    handoff_phone_number: Optional[str] = Field(default=None, max_length=32)
+    answer_mode: Optional[str] = Field(default=None, pattern="^(AI_AFTER_RING|ALWAYS_AI|VOICEMAIL_ONLY)$")
+    ring_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=60)
+    voicemail_enabled: Optional[bool] = None
+    enable_recording: Optional[bool] = None
+    ai_disclosure_enabled: Optional[bool] = None
+    is_active: Optional[bool] = None
 
 
 class InboundRouteResponse(BaseModel):
@@ -82,6 +102,12 @@ class InboundRouteResponse(BaseModel):
     greeting_en: str
     greeting_hi: str
     greeting_kn: str
+    handoff_phone_number: Optional[str] = None
+    answer_mode: str = "ALWAYS_AI"
+    ring_timeout_seconds: int = 15
+    voicemail_enabled: bool = True
+    enable_recording: bool = False
+    ai_disclosure_enabled: bool = True
     is_active: bool
     created_at: datetime
 

@@ -2,14 +2,14 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { api, getStoredToken, setStoredToken, removeStoredToken } from "./api";
+import { api, getStoredToken, setStoredAuthTokens, removeStoredToken } from "./api";
 
 export interface User {
   id: number;
   email: string;
   full_name: string;
   phone?: string;
-  role: "USER" | "ADMIN" | "SUPERADMIN";
+  role: string;
   status: "ACTIVE" | "SUSPENDED" | "PENDING_VERIFICATION";
   preferred_language: string;
   preferred_voice?: string;
@@ -21,21 +21,16 @@ export interface User {
   allow_profile_sharing?: boolean;
   created_at?: string;
   last_login_at?: string;
-  custom_role?: string;
-  allowed_modules?: string;
 }
 
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (token: string, user: User) => void;
+  login: (token: string, user: User, refreshToken?: string | null) => void;
   updateUser: (updatedUser: Partial<User>) => void;
   logout: () => void;
   refreshProfile: () => Promise<void>;
-  isAdmin: boolean;
-  isSuperAdmin: boolean;
-  hasModuleAccess: (moduleName: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -56,7 +51,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(false);
     };
 
+    const handleTokenRefreshed = (evt: Event) => {
+      if (!active) return;
+      const custom = evt as CustomEvent<{ access_token?: string; user?: User }>;
+      if (custom.detail?.access_token) {
+        setToken(custom.detail.access_token);
+      }
+      if (custom.detail?.user) {
+        setUser(custom.detail.user);
+      }
+    };
+
     window.addEventListener("callmate:unauthorized", handleUnauthorized);
+    window.addEventListener("callmate:token_refreshed", handleTokenRefreshed);
 
     const initAuth = async () => {
       const savedToken = getStoredToken();
@@ -106,11 +113,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       window.removeEventListener("callmate:unauthorized", handleUnauthorized);
+      window.removeEventListener("callmate:token_refreshed", handleTokenRefreshed);
     };
   }, []);
 
-  const login = (newToken: string, newUser: User) => {
-    setStoredToken(newToken);
+  const login = (newToken: string, newUser: User, newRefreshToken?: string | null) => {
+    setStoredAuthTokens(newToken, newRefreshToken);
     localStorage.setItem("callmate_user", JSON.stringify(newUser));
     setToken(newToken);
     setUser(newUser);
@@ -143,25 +151,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const isAdmin = user?.role === "ADMIN" || user?.role === "SUPERADMIN";
-  const isSuperAdmin = user?.role === "SUPERADMIN";
-
-  const hasModuleAccess = (moduleName: string): boolean => {
-    if (!user) return false;
-    if (user.role === "SUPERADMIN") return true;
-    if (!isAdmin) return false;
-    if (!user.allowed_modules) return ["Dashboard", "Calls", "Users"].includes(moduleName);
-    try {
-      const allowed = JSON.parse(user.allowed_modules);
-      if (Array.isArray(allowed)) {
-        return allowed.map((m: string) => m.toLowerCase()).includes(moduleName.toLowerCase()) || allowed.includes("*");
-      }
-    } catch {
-      return true;
-    }
-    return true;
-  };
-
   return (
     <AuthContext.Provider
       value={{
@@ -172,9 +161,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateUser,
         logout,
         refreshProfile,
-        isAdmin,
-        isSuperAdmin,
-        hasModuleAccess,
       }}
     >
       {children}

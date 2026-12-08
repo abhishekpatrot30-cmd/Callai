@@ -1,10 +1,11 @@
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -33,6 +34,7 @@ from backend.app.schemas.assistant import (
 from backend.app.services.ai_service import AIService
 from backend.app.services.audit_service import AuditService
 from backend.app.services.automation_service import compute_next_run_utc, ensure_pending_job_for_automation, get_tzinfo
+from backend.app.services.consent_service import build_explicit_consent_record, get_outbound_consent_status
 from backend.app.services.memory_service import list_user_memories
 from backend.app.worker.automation_worker import enqueue_automation_job
 
@@ -103,15 +105,18 @@ async def update_user_preference(
 async def _find_user_contacts(db: AsyncSession, user_id: int, query: Optional[str]) -> List[Contact]:
     stmt = select(Contact).where(Contact.user_id == user_id)
     if query:
-        like_pat = f"%{query.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Contact.name.ilike(like_pat),
-                Contact.first_name.ilike(like_pat),
-                Contact.last_name.ilike(like_pat),
-                Contact.phone.ilike(like_pat),
-            )
-        )
+        clean_q = query.strip()
+        digits = re.sub(r"\D", "", clean_q)
+        like_pat = f"%{clean_q}%"
+        conditions = [
+            Contact.name.ilike(like_pat),
+            Contact.first_name.ilike(like_pat),
+            Contact.last_name.ilike(like_pat),
+            Contact.phone.ilike(like_pat),
+        ]
+        if len(digits) >= 7:
+            conditions.append(Contact.phone.ilike(f"%{digits[-10:]}%"))
+        stmt = stmt.where(or_(*conditions))
     res = await db.execute(stmt.order_by(Contact.name.asc()).limit(10))
     return list(res.scalars().all())
 
@@ -122,20 +127,12 @@ async def _get_latest_consent_status(
     contact_id: int,
     phone_number: str,
 ) -> tuple[str, Optional[ConsentRecord]]:
-    res = await db.execute(
-        select(ConsentRecord)
-        .where(
-            ConsentRecord.user_id == user_id,
-            ConsentRecord.consent_type == "OUTBOUND_AI_CALL",
-            or_(ConsentRecord.contact_id == contact_id, ConsentRecord.phone_number == phone_number),
-        )
-        .order_by(ConsentRecord.id.desc())
-        .limit(1)
+    return await get_outbound_consent_status(
+        db,
+        user_id=user_id,
+        contact_id=contact_id,
+        phone_number=phone_number,
     )
-    latest = res.scalars().first()
-    if not latest:
-        return "IMPLICIT_ALLOWED", None
-    return (latest.status or "GRANTED").upper(), latest
 
 
 async def handle_assistant_command(
@@ -320,26 +317,163 @@ async def handle_assistant_command(
         )
         action_status = "COMPLETED"
 
-    elif parsed_intent.intent == "FIND_CONTACT":
-        matches = await _find_user_contacts(db, user.id, parsed_intent.contact_query)
+    elif parsed_intent.intent in ("FIND_CONTACT", "LIST_CONTACTS"):
+        query_term = None if parsed_intent.intent == "LIST_CONTACTS" else parsed_intent.contact_query
+        matches = await _find_user_contacts(db, user.id, query_term)
         contact_items = [
-            {"id": c.id, "name": c.name, "phone": c.phone, "preferred_language": c.preferred_language}
+            {"id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "preferred_language": c.preferred_language}
             for c in matches
         ]
         reply_text = (
             f"Found {len(contact_items)} contact(s):\n"
             + "\n".join(f"- {c['name']} ({c['phone']}, {c['preferred_language'].upper()})" for c in contact_items)
             if contact_items
-            else f"No contacts found matching '{parsed_intent.contact_query or ''}'."
+            else (
+                "You do not have any saved contacts yet. Add one on the Contacts page first."
+                if parsed_intent.intent == "LIST_CONTACTS"
+                else f"No contacts found matching '{parsed_intent.contact_query or ''}'."
+            )
         )
         preview = AssistantActionPreview(
-            action_type="FIND_CONTACT",
+            action_type=parsed_intent.intent,
             status="COMPLETED",
             language=effective_lang,
             timezone=effective_tz,
             data={"contacts": contact_items},
         )
         action_status = "COMPLETED"
+
+    elif parsed_intent.intent == "CALL_HISTORY":
+        hist_res = await db.execute(
+            select(CallLog)
+            .options(selectinload(CallLog.contact))
+            .where(CallLog.user_id == user.id)
+            .order_by(CallLog.created_at.desc())
+            .limit(10)
+        )
+        logs = hist_res.scalars().all()
+        items = [
+            {
+                "id": lg.id,
+                "contact_name": lg.contact.name if lg.contact else lg.recipient_phone,
+                "phone": lg.recipient_phone,
+                "status": lg.status.value,
+                "duration_seconds": lg.duration_seconds,
+                "language": lg.language,
+            }
+            for lg in logs
+        ]
+        reply_text = (
+            f"Your recent {len(items)} call(s):\n"
+            + "\n".join(
+                f"- {it['contact_name']} ({it['phone']}) — {it['status']} ({it['duration_seconds']:.0f}s)"
+                for it in items
+            )
+            if items
+            else "No past call logs are recorded in your account yet."
+        )
+        preview = AssistantActionPreview(
+            action_type="CALL_HISTORY",
+            status="COMPLETED",
+            language=effective_lang,
+            timezone=effective_tz,
+            data={"calls": items},
+        )
+        action_status = "COMPLETED"
+
+    elif parsed_intent.intent == "GET_USAGE_AND_PLAN":
+        from backend.app.services.billing_service import get_usage_summary
+        usage = await get_usage_summary(db, user_id=user.id)
+        reply_text = (
+            f"Active plan: {usage.plan.name} ({usage.plan.code.upper()}).\n"
+            f"- AI Tokens: {int(usage.ai_tokens_used)} / {usage.plan.monthly_ai_tokens_limit}\n"
+            f"- Call Minutes: {round(usage.call_minutes_used, 1)} / {usage.plan.monthly_call_minutes_limit}\n"
+            f"- STT Seconds: {round(usage.stt_seconds_used, 1)} / {usage.plan.monthly_stt_seconds_limit}\n"
+            f"- TTS Chars: {int(usage.tts_chars_used)} / {usage.plan.monthly_tts_chars_limit}"
+        )
+        preview = AssistantActionPreview(
+            action_type="GET_USAGE_AND_PLAN",
+            status="COMPLETED",
+            language=effective_lang,
+            timezone=effective_tz,
+            data={"plan": usage.plan.code, "plan_name": usage.plan.name},
+        )
+        action_status = "COMPLETED"
+
+    elif parsed_intent.intent == "SAVE_MEMORY":
+        mem_key = parsed_intent.extra.get("memory_key") or "custom_note"
+        mem_content = parsed_intent.extra.get("memory_content") or req.message.strip()
+        mem_cat = parsed_intent.extra.get("category") or "instruction"
+        reply_text = (
+            f"Ready to save approved memory '{mem_key}': \"{mem_content}\". "
+            "Please confirm below to persist it."
+        )
+        action_status = "PENDING_CONFIRMATION"
+        preview = AssistantActionPreview(
+            action_type="SAVE_MEMORY",
+            requires_confirmation=True,
+            can_execute=True,
+            status=action_status,
+            language=effective_lang,
+            timezone=effective_tz,
+            suggested_message_title=mem_key,
+            suggested_message_content=mem_content,
+            data={"category": mem_cat, "memory_key": mem_key, "memory_content": mem_content},
+        )
+
+    elif parsed_intent.intent == "UPDATE_PREFERENCE":
+        updates = dict(parsed_intent.extra or {})
+        changes_desc = ", ".join(f"{k}={v}" for k, v in updates.items())
+        reply_text = (
+            f"Ready to update your assistant preferences ({changes_desc}). "
+            "Please confirm below to apply."
+        )
+        action_status = "PENDING_CONFIRMATION"
+        preview = AssistantActionPreview(
+            action_type="UPDATE_PREFERENCE",
+            requires_confirmation=True,
+            can_execute=True,
+            status=action_status,
+            language=updates.get("preferred_language", effective_lang),
+            timezone=effective_tz,
+            suggested_message_title="Update AI Preferences",
+            suggested_message_content=changes_desc,
+            data={"updates": updates},
+        )
+
+    elif parsed_intent.intent == "ADD_CONTACT":
+        c_name = (parsed_intent.extra.get("name") or "").strip()
+        c_phone = (parsed_intent.extra.get("phone") or "").strip()
+        c_email = parsed_intent.extra.get("email")
+        blocking_reason: Optional[str] = None
+        can_execute = False
+        if not c_name or not c_phone:
+            blocking_reason = "Please provide both a contact name and phone number (e.g., 'Add contact Rahul +919876543210')."
+            reply_text = blocking_reason
+            action_status = "BLOCKED"
+        else:
+            try:
+                from backend.app.schemas.contact import normalize_phone_number
+                c_phone = normalize_phone_number(c_phone)
+                can_execute = True
+                action_status = "PENDING_CONFIRMATION"
+                reply_text = f"Ready to add contact {c_name} ({c_phone}). Please confirm below to save."
+            except ValueError as exc:
+                blocking_reason = str(exc)
+                reply_text = blocking_reason
+                action_status = "BLOCKED"
+        preview = AssistantActionPreview(
+            action_type="ADD_CONTACT",
+            requires_confirmation=can_execute,
+            can_execute=can_execute,
+            status=action_status,
+            contact_name=c_name or None,
+            contact_phone=c_phone or None,
+            language=effective_lang,
+            timezone=effective_tz,
+            blocking_reason=blocking_reason,
+            data={"name": c_name, "phone": c_phone, "email": c_email},
+        )
 
     elif parsed_intent.intent == "DRAFT_MESSAGE":
         suggestion = await AIService.generate_message_suggestion(
@@ -353,6 +487,9 @@ async def handle_assistant_command(
             f"**{suggestion['suggested_title']}**\n"
             f"{suggestion['suggested_content']}"
         )
+        preview_data: Dict[str, Any] = {}
+        if memory_keys:
+            preview_data["approved_memories_applied"] = memory_keys
         preview = AssistantActionPreview(
             action_type="DRAFT_MESSAGE",
             status="COMPLETED",
@@ -360,7 +497,7 @@ async def handle_assistant_command(
             timezone=effective_tz,
             suggested_message_title=suggestion["suggested_title"],
             suggested_message_content=suggestion["suggested_content"],
-            data={"approved_memories_applied": memory_keys} if memory_keys else None,
+            data=preview_data or None,
         )
         action_status = "COMPLETED"
 
@@ -407,6 +544,7 @@ async def handle_assistant_command(
                 f"in {effective_lang.upper()}. Please confirm before sending."
             )
 
+        candidate_list = matches if matches else await _find_user_contacts(db, user.id, None)
         preview = AssistantActionPreview(
             action_type=parsed_intent.intent,
             requires_confirmation=can_execute,
@@ -421,7 +559,13 @@ async def handle_assistant_command(
             suggested_message_content=suggestion["suggested_content"],
             consent_status=consent_status,
             blocking_reason=blocking_reason,
-            data={"recipient_email": selected_contact.email if selected_contact else None},
+            data={
+                "recipient_email": selected_contact.email if selected_contact else None,
+                "candidate_contacts": [
+                    {"id": m.id, "name": m.name, "phone": m.phone}
+                    for m in candidate_list
+                ],
+            },
         )
     elif parsed_intent.intent in ("SCHEDULE_CALL", "CREATE_AUTOMATION"):
         matches = await _find_user_contacts(db, user.id, parsed_intent.contact_query)
@@ -486,6 +630,7 @@ async def handle_assistant_command(
         else:
             action_status = "BLOCKED"
 
+        candidate_list = matches if matches else await _find_user_contacts(db, user.id, None)
         preview = AssistantActionPreview(
             action_type=action_type,
             requires_confirmation=can_execute,
@@ -507,20 +652,74 @@ async def handle_assistant_command(
             data={
                 "candidate_contacts": [
                     {"id": m.id, "name": m.name, "phone": m.phone}
-                    for m in matches
-                ]
+                    for m in candidate_list
+                ],
             },
         )
     else:
-        reply_text = (
-            f"Hi! I'm {pref.assistant_name}. I can help you schedule calls, create recurring reminders, "
-            "look up contacts, inspect upcoming calls, explain failed calls, or draft messages in English, Hindi, or Kannada."
+        from backend.app.services.billing_service import get_or_create_user_subscription
+
+        contacts_cnt = int((await db.execute(select(func.count(Contact.id)).where(Contact.user_id == user.id))).scalar() or 0)
+        contact_name_rows = (
+            await db.execute(
+                select(Contact.name).where(Contact.user_id == user.id).order_by(Contact.created_at.desc()).limit(8)
+            )
+        ).scalars().all()
+        upcoming_cnt = int(
+            (
+                await db.execute(
+                    select(func.count(CallSchedule.id)).where(
+                        CallSchedule.user_id == user.id,
+                        CallSchedule.status.in_([CallStatus.SCHEDULED, CallStatus.QUEUED, CallStatus.INITIATING]),
+                    )
+                )
+            ).scalar()
+            or 0
         )
+        autos_cnt = int((await db.execute(select(func.count(Automation.id)).where(Automation.user_id == user.id))).scalar() or 0)
+        hist_q = await db.execute(
+            select(ConversationMessage)
+            .where(
+                ConversationMessage.conversation_id == conv.id,
+                ConversationMessage.user_id == user.id,
+                ConversationMessage.id != user_msg.id,
+            )
+            .order_by(ConversationMessage.created_at.desc())
+            .limit(8)
+        )
+        history_turns = [
+            {"role": m.role, "content": m.content}
+            for m in reversed(hist_q.scalars().all())
+            if m.role in ("user", "assistant") and (m.content or "").strip()
+        ]
+        sub = await get_or_create_user_subscription(db, user.id)
+        qa = await AIService.answer_general_question(
+            req.message,
+            language=effective_lang,
+            assistant_name=pref.assistant_name,
+            tone=pref.communication_style or "polite",
+            user_context={
+                "user_name": (user.full_name or "").split()[0] if user.full_name else "",
+                "contacts_count": contacts_cnt,
+                "saved_contact_names": [n for n in contact_name_rows if n],
+                "upcoming_calls_count": upcoming_cnt,
+                "automations_count": autos_cnt,
+                "plan_name": sub.plan.name if sub and sub.plan else "Free Starter",
+                "preferred_language": pref.preferred_language,
+                "timezone": effective_tz,
+                "approved_memory_keys": memory_keys,
+                "custom_instructions": pref.custom_instructions or "",
+            },
+            history_turns=history_turns,
+            request_id=str(user_msg.id),
+        )
+        reply_text = qa["answer"]
         preview = AssistantActionPreview(
             action_type="HELP",
             status="COMPLETED",
             language=effective_lang,
             timezone=effective_tz,
+            data={"ai_provider": qa.get("ai_provider")},
         )
         action_status = "COMPLETED"
 
@@ -583,6 +782,88 @@ async def confirm_assistant_action(
 
     action_payload: Dict[str, Any] = json.loads(msg.structured_action_json or "{}")
     action_type = action_payload.get("action_type")
+    payload_data: Dict[str, Any] = action_payload.get("data") or {}
+
+    if action_type == "SAVE_MEMORY":
+        from backend.app.schemas.intelligence import AssistantMemoryCreate
+        from backend.app.services.memory_service import create_user_memory
+
+        mem_content = (
+            req.override_message_text
+            or payload_data.get("memory_content")
+            or action_payload.get("suggested_message_content")
+            or ""
+        ).strip()
+        mem_key = (payload_data.get("memory_key") or action_payload.get("suggested_message_title") or "custom_note")[:80]
+        mem_cat = payload_data.get("category") or "instruction"
+        if mem_cat not in ("instruction", "contact_note", "schedule_rule"):
+            mem_cat = "instruction"
+        await create_user_memory(
+            db,
+            user.id,
+            AssistantMemoryCreate(
+                category=mem_cat,
+                memory_key=mem_key,
+                content=mem_content,
+                approved_by_user=True,
+            ),
+        )
+        msg.action_status = "EXECUTED"
+        await db.commit()
+        return AssistantConfirmResponse(
+            message_id=msg.id,
+            action_status="EXECUTED",
+            summary=f"Confirmed and saved approved memory '{mem_key}'.",
+        )
+
+    if action_type == "UPDATE_PREFERENCE":
+        updates = dict(payload_data.get("updates") or {})
+        pref_payload = UserPreferenceUpdate(**{
+            k: v for k, v in updates.items()
+            if k in ("assistant_name", "preferred_language", "preferred_voice", "communication_style", "timezone")
+        })
+        updated = await update_user_preference(db, user, pref_payload)
+        msg.action_status = "EXECUTED"
+        await db.commit()
+        return AssistantConfirmResponse(
+            message_id=msg.id,
+            action_status="EXECUTED",
+            summary=f"Confirmed and updated preferences (language={updated.preferred_language}, assistant={updated.assistant_name}).",
+        )
+
+    if action_type == "ADD_CONTACT":
+        from backend.app.schemas.contact import normalize_phone_number
+
+        c_name = str(payload_data.get("name") or action_payload.get("contact_name") or "").strip()
+        c_phone = normalize_phone_number(str(payload_data.get("phone") or action_payload.get("contact_phone") or ""))
+        c_email = payload_data.get("email")
+        existing = (
+            await db.execute(select(Contact).where(Contact.user_id == user.id, Contact.phone == c_phone))
+        ).scalars().first()
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Contact '{existing.name}' already exists with phone {c_phone}.",
+            )
+        parts = c_name.split(None, 1)
+        new_contact = Contact(
+            user_id=user.id,
+            first_name=parts[0] if parts else c_name,
+            last_name=parts[1] if len(parts) > 1 else None,
+            name=c_name,
+            phone=c_phone,
+            email=c_email,
+            preferred_language=action_payload.get("language") or "en",
+        )
+        db.add(new_contact)
+        msg.action_status = "EXECUTED"
+        await db.commit()
+        return AssistantConfirmResponse(
+            message_id=msg.id,
+            action_status="EXECUTED",
+            summary=f"Confirmed and added contact {c_name} ({c_phone}).",
+        )
+
     contact_id = req.override_contact_id or action_payload.get("contact_id")
     if not contact_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target contact is required to confirm this action.")
@@ -718,12 +999,10 @@ async def confirm_assistant_action(
 
         consent_id = latest_consent.id if latest_consent else None
         if consent_id is None:
-            consent_row = ConsentRecord(
+            consent_row = build_explicit_consent_record(
                 user_id=user.id,
                 contact_id=contact.id,
                 phone_number=dialable_phone,
-                consent_type="OUTBOUND_AI_CALL",
-                status="GRANTED",
                 consent_channel="ASSISTANT_CONFIRM",
                 ip_address=request.client.host if request.client else None,
                 proof_notes="Confirmed via Personal AI Assistant",

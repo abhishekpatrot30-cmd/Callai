@@ -82,6 +82,12 @@ class InboundRoute(Base):
     greeting_en = Column(Text, default="Hello, thank you for calling CallMate AI. Please leave a message after the tone.", nullable=False)
     greeting_hi = Column(Text, default="नमस्ते, कॉलमेट एआई में आपका स्वागत है। कृपया अपना संदेश बोलें।", nullable=False)
     greeting_kn = Column(Text, default="ನಮಸ್ಕಾರ, ಕಾಲ್‌ಮೇಟ್ ಎಐಗೆ ಸ್ವಾಗತ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ತಿಳಿಸಿ.", nullable=False)
+    handoff_phone_number = Column(String(32), nullable=True)
+    answer_mode = Column(String(32), default="ALWAYS_AI", nullable=False)  # ALWAYS_AI | AI_AFTER_RING | VOICEMAIL_ONLY
+    ring_timeout_seconds = Column(Integer, default=15, nullable=False)
+    voicemail_enabled = Column(Boolean, default=True, nullable=False)
+    enable_recording = Column(Boolean, default=False, nullable=False)
+    ai_disclosure_enabled = Column(Boolean, default=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 

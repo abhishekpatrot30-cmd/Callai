@@ -1,18 +1,16 @@
 import json
-import os
 import re
 from typing import Any, Dict, List, Optional
-import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.app.core.config import settings
 from backend.app.models.call import CallLog, CallStatus
 from backend.app.models.consent import ConsentRecord
 from backend.app.models.intelligence import CallSummary
 from backend.app.schemas.intelligence import CallSummaryResponse
+from backend.app.services.ai_service import AIService
 
 
 def _derive_deterministic_summary(call_log: CallLog) -> Dict[str, Any]:
@@ -109,38 +107,30 @@ async def generate_and_save_call_summary(
         )
 
     analysis = _derive_deterministic_summary(call_log)
-    is_test_mode = settings.APP_ENV.lower() in ("test", "testing") or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-    if settings.OPENAI_API_KEY and call_log.transcript and not is_test_mode:
-        try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                prompt = (
-                    "Analyze this real phone call transcript accurately without inventing facts. "
-                    "Return JSON with keys: outcome ('ANSWERED'|'VOICEMAIL'|'FAILED'), sentiment ('positive'|'neutral'|'negative'), "
-                    "summary_text, action_items (array of strings), follow_up_suggested (boolean), follow_up_prompt (string or null).\n"
-                    f"Call Status: {call_log.status.value}\nTranscript: {call_log.transcript[:3000]}"
-                )
-                resp = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                    json={
-                        "model": settings.OPENAI_MODEL,
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.2,
-                        "response_format": {"type": "json_object"},
-                    },
-                )
-                if resp.status_code == 200:
-                    parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
-                    analysis = {
-                        "outcome": parsed.get("outcome") or analysis["outcome"],
-                        "sentiment": parsed.get("sentiment") or analysis["sentiment"],
-                        "summary_text": parsed.get("summary_text") or analysis["summary_text"],
-                        "action_items": parsed.get("action_items") if isinstance(parsed.get("action_items"), list) else analysis["action_items"],
-                        "follow_up_suggested": bool(parsed.get("follow_up_suggested", analysis["follow_up_suggested"])),
-                        "follow_up_prompt": parsed.get("follow_up_prompt"),
-                    }
-        except Exception:
-            pass
+    if call_log.transcript:
+        prompt = (
+            "Analyze this real phone call transcript accurately without inventing facts. "
+            "Return JSON with keys: outcome ('ANSWERED'|'VOICEMAIL'|'FAILED'), sentiment ('positive'|'neutral'|'negative'), "
+            "summary_text, action_items (array of strings), follow_up_suggested (boolean), follow_up_prompt (string or null).\n"
+            f"Call Status: {call_log.status.value}\nTranscript: {call_log.transcript[:3000]}"
+        )
+        raw_json, _, _ = await AIService.complete_chat(
+            [{"role": "user", "content": prompt}],
+            temperature=0.2,
+            max_tokens=300,
+            json_mode=True,
+            timeout=12.0,
+        )
+        if raw_json:
+            parsed = json.loads(raw_json)
+            analysis = {
+                "outcome": parsed.get("outcome") or analysis["outcome"],
+                "sentiment": parsed.get("sentiment") or analysis["sentiment"],
+                "summary_text": parsed.get("summary_text") or analysis["summary_text"],
+                "action_items": parsed.get("action_items") if isinstance(parsed.get("action_items"), list) else analysis["action_items"],
+                "follow_up_suggested": bool(parsed.get("follow_up_suggested", analysis["follow_up_suggested"])),
+                "follow_up_prompt": parsed.get("follow_up_prompt"),
+            }
 
     existing = call_log.ai_summary
     if existing:

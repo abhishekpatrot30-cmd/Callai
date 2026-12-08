@@ -21,6 +21,8 @@ IANA_FALLBACK_REGEX = re.compile(
 
 def validate_iana_timezone(value: str) -> str:
     tz_name = (value or "").strip()
+    if tz_name.upper() in ("IST", "INDIA STANDARD TIME", "INDIA STANDARD TIME (IST)"):
+        tz_name = "Asia/Kolkata"
     if not tz_name or len(tz_name) > 64:
         raise ValueError("Timezone must be a non-empty IANA time zone string.")
 

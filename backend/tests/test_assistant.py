@@ -196,7 +196,7 @@ async def test_assistant_preferences_command_confirmation_tools_and_isolation(
     assert blocked_cmd.json()["action_preview"]["can_execute"] is False
     assert blocked_cmd.json()["action_preview"]["consent_status"] == "REVOKED"
 
-    # 8. Verify Hindi draft message generation
+    # 8. Verify Hindi draft message generation + context-aware tool & Q&A intents
     draft_cmd = await client.post(
         "/api/v1/assistant/command",
         headers=headers_a,
@@ -206,6 +206,116 @@ async def test_assistant_preferences_command_confirmation_tools_and_isolation(
     assert draft_cmd.json()["action_preview"]["language"] == "hi"
     assert draft_cmd.json()["action_preview"]["suggested_message_content"]
 
+    contacts_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Show my contacts"},
+    )
+    assert contacts_cmd.status_code == 200
+    assert contacts_cmd.json()["action_preview"]["action_type"] == "LIST_CONTACTS"
+    assert len(contacts_cmd.json()["action_preview"]["data"]["contacts"]) == 1
+
+    history_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Show my call history"},
+    )
+    assert history_cmd.status_code == 200
+    assert history_cmd.json()["action_preview"]["action_type"] == "CALL_HISTORY"
+    assert len(history_cmd.json()["action_preview"]["data"]["calls"]) == 1
+
+    qa_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "What is my account status?"},
+    )
+    assert qa_cmd.status_code == 200
+    assert qa_cmd.json()["action_preview"]["action_type"] == "HELP"
+    assert "Kavya AI" in qa_cmd.json()["assistant_message"]["content"]
+    assert "1 ಸಂಪರ್ಕ" in qa_cmd.json()["assistant_message"]["content"]
+
+    qa_en_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "What is my account status?", "language": "en"},
+    )
+    assert qa_en_cmd.status_code == 200
+    assert "Saved Contacts: 1" in qa_en_cmd.json()["assistant_message"]["content"]
+    assert "ai_notice" not in (qa_en_cmd.json()["action_preview"]["data"] or {})
+
+    greet_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Hello", "language": "en"},
+    )
+    assert greet_cmd.status_code == 200
+    greet_reply = greet_cmd.json()["assistant_message"]["content"]
+    assert "Kavya AI" in greet_reply
+    assert "Rahul" not in greet_reply
+    assert "Meera" not in greet_reply
+
+    # 9. Prompt actions for Save Memory, Update Preference, and Add Contact (confirmation-gated)
+    mem_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Remember that I prefer morning calls after 9 AM"},
+    )
+    assert mem_cmd.status_code == 200
+    assert mem_cmd.json()["action_preview"]["action_type"] == "SAVE_MEMORY"
+    assert mem_cmd.json()["action_preview"]["requires_confirmation"] is True
+    mem_conf = await client.post(
+        "/api/v1/assistant/confirm",
+        headers=headers_a,
+        json={"message_id": mem_cmd.json()["assistant_message"]["id"], "confirmed": True},
+    )
+    assert mem_conf.status_code == 200
+    assert mem_conf.json()["action_status"] == "EXECUTED"
+
+    pref_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Change my language to Hindi"},
+    )
+    assert pref_cmd.status_code == 200
+    assert pref_cmd.json()["action_preview"]["action_type"] == "UPDATE_PREFERENCE"
+    pref_conf = await client.post(
+        "/api/v1/assistant/confirm",
+        headers=headers_a,
+        json={"message_id": pref_cmd.json()["assistant_message"]["id"], "confirmed": True},
+    )
+    assert pref_conf.status_code == 200
+    assert (await client.get("/api/v1/assistant/preferences", headers=headers_a)).json()["preferred_language"] == "hi"
+
+    addc_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Add contact Kiran +919811122233"},
+    )
+    assert addc_cmd.status_code == 200
+    assert addc_cmd.json()["action_preview"]["action_type"] == "ADD_CONTACT"
+    addc_conf = await client.post(
+        "/api/v1/assistant/confirm",
+        headers=headers_a,
+        json={"message_id": addc_cmd.json()["assistant_message"]["id"], "confirmed": True},
+    )
+    assert addc_conf.status_code == 200
+    assert addc_conf.json()["action_status"] == "EXECUTED"
+
+    # 10. Usage/plan command & standalone /api/v1/conversations router
+    usage_cmd = await client.post(
+        "/api/v1/assistant/command",
+        headers=headers_a,
+        json={"message": "Show my plan and usage"},
+    )
+    assert usage_cmd.status_code == 200
+    assert usage_cmd.json()["action_preview"]["action_type"] == "GET_USAGE_AND_PLAN"
+    assert "AI Tokens:" in usage_cmd.json()["assistant_message"]["content"]
+
+    convs_std = await client.get("/api/v1/conversations", headers=headers_a)
+    assert convs_std.status_code == 200
+    assert any(c["id"] == conv_id for c in convs_std.json())
+    assert (await client.get(f"/api/v1/conversations/{conv_id}", headers=headers_b)).status_code == 404
+
     # Verify AuditLog entries recorded
     audits = (
         await db_session.execute(select(AuditLog).where(AuditLog.actor_id == user_a["id"]))
@@ -213,3 +323,140 @@ async def test_assistant_preferences_command_confirmation_tools_and_isolation(
     actions = {a.action for a in audits}
     assert "ASSISTANT_SCHEDULED_CALL" in actions
     assert "ASSISTANT_CREATED_AUTOMATION" in actions
+
+
+@pytest.mark.asyncio
+async def test_ai_service_gemini_provider_and_fallback(monkeypatch):
+    from backend.app.core.config import settings
+    from backend.app.services import ai_service as ai_mod
+    from backend.app.services.ai_service import AIService
+
+    captured_requests = []
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict, text: str = ""):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured_requests.append({"url": url, "headers": headers or {}, "json": json or {}})
+            if len(captured_requests) == 1:
+                return _FakeResponse(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": '{"title": "Clinic Reminder", "content": "Hello Rahul, reminder for 10 AM."}'
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
+            if len(captured_requests) == 2:
+                return _FakeResponse(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [{"text": "You have 1 saved contact and 0 upcoming calls."}]
+                                }
+                            }
+                        ]
+                    },
+                )
+            return _FakeResponse(429, {}, text='{"error": {"status": "RESOURCE_EXHAUSTED"}}')
+
+    monkeypatch.setattr(ai_mod, "_llm_external_calls_allowed", lambda allow_in_test=False: True)
+    monkeypatch.setattr(ai_mod.httpx, "AsyncClient", _FakeAsyncClient)
+    ai_mod.ai_provider_manager.reset_state()
+    monkeypatch.setattr(settings, "AI_PROVIDER", "auto")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AQ.test_gemini_key_value")
+    monkeypatch.setattr(settings, "GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+
+    suggestion = await AIService.generate_message_suggestion(
+        intent="Appointment reminder at 10 AM",
+        language="en",
+        tone="polite",
+        recipient_name="Rahul",
+    )
+    assert suggestion["ai_provider"] == "gemini"
+    assert suggestion["suggested_title"] == "Clinic Reminder"
+    assert "Hello Rahul" in suggestion["suggested_content"]
+
+    qa = await AIService.answer_general_question(
+        "How many contacts do I have?",
+        user_context={"contacts_count": 1, "upcoming_calls_count": 0},
+    )
+    assert qa["ai_provider"] == "gemini"
+    assert "1 saved contact" in qa["answer"]
+
+    assert len(captured_requests) == 2
+    assert "models/gemini-3.5-flash-lite:generateContent" in captured_requests[0]["url"]
+    assert captured_requests[0]["headers"]["x-goog-api-key"] == "AQ.test_gemini_key_value"
+    assert captured_requests[1]["json"]["systemInstruction"]["parts"][0]["text"]
+
+    # When Gemini returns 429 and no OpenAI key is configured, falls back cleanly to builtin
+    voice_fallback = await AIService.generate_voice_conversation_reply(
+        "Please schedule an appointment tomorrow at 10 AM",
+        language="en",
+        caller_name="Rahul",
+    )
+    assert voice_fallback["ai_provider"] == "builtin"
+    assert "Google Gemini API quota/credits exhausted (HTTP 429)" in (voice_fallback["provider_note"] or "")
+    assert "AQ.test_gemini_key_value" not in (voice_fallback["provider_note"] or "")
+
+
+@pytest.mark.asyncio
+async def test_conversational_inquiry_and_run_all_ai_providers(client: AsyncClient):
+    # Unauthenticated access to /assistant/ai/run-all must fail
+    unauth = await client.post("/api/v1/assistant/ai/run-all", json={"prompt": "Hello"})
+    assert unauth.status_code == 401
+
+    headers, _ = await _register_user(client, f"conv.ai.{uuid.uuid4().hex[:6]}@example.com", "Asha Rao")
+
+    # Conversational questions with 'call' should not hijack as missing-contact SCHEDULE_CALL errors
+    for question in ("Hi, how are you?", "How can I make a call?"):
+        res = await client.post(
+            "/api/v1/assistant/command",
+            headers=headers,
+            json={"message": question, "language": "en"},
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["action_preview"]["action_type"] == "HELP"
+        assert data["assistant_message"]["action_status"] == "COMPLETED"
+        assert "No contact matching" not in data["assistant_message"]["content"]
+
+    run_res = await client.post(
+        "/api/v1/assistant/ai/run-all",
+        headers=headers,
+        json={"prompt": "Say hello", "language": "en"},
+    )
+    assert run_res.status_code == 200
+    body = run_res.json()
+    assert "preferred_order" in body
+    assert "providers" in body
+    assert "results" in body
+    assert body["test_reply"]
+    assert body["test_provider"]

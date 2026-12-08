@@ -1,0 +1,32 @@
+# Production HTTPS Reverse Proxy for CallMate AI
+# Set SITE_ADDRESS=app.yourdomain.com in .env to automatically obtain and renew Let's Encrypt TLS certificates.
+# For local/private testing, leave SITE_ADDRESS=localhost (uses Caddy internal TLS).
+
+{$SITE_ADDRESS:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@backend_paths path /api/* /health
+	handle @backend_paths {
+		reverse_proxy backend:8000 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy frontend:3000 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

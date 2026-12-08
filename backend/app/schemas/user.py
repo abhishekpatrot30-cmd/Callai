@@ -38,7 +38,8 @@ class UserProfileUpdate(BaseModel):
 
 class PasswordChangeRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=6, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    revoke_other_sessions: bool = False
 
 class AccountDeleteRequest(BaseModel):
     password: str
@@ -47,7 +48,7 @@ class AdminUserCreate(BaseModel):
     full_name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     phone: Optional[str] = None
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     role: UserRole = UserRole.USER
     status: UserStatus = UserStatus.ACTIVE
 

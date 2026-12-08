@@ -61,7 +61,7 @@ export default function ProfilePage() {
       setPhone(user.phone || "");
       setPreferredLanguage(user.preferred_language || "en");
       setPreferredVoice(user.preferred_voice || "alloy");
-      setTimezone(user.timezone || "Asia/Kolkata");
+      setTimezone("Asia/Kolkata");
       if (user.notification_preferences) {
         try {
           const parsed = typeof user.notification_preferences === "string" 
@@ -96,7 +96,7 @@ export default function ProfilePage() {
         phone: phone || null,
         preferred_language: preferredLanguage,
         preferred_voice: preferredVoice,
-        timezone: timezone,
+        timezone: "Asia/Kolkata",
         notification_preferences: JSON.stringify(notifications)
       });
       await refreshProfile();
@@ -427,9 +427,7 @@ export default function ProfilePage() {
                     onChange={(e) => setTimezone(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-500 outline-none font-medium"
                   >
-                    <option value="Asia/Kolkata">Asia/Kolkata (IST • UTC+05:30)</option>
-                    <option value="Asia/Dubai">Asia/Dubai (GST • UTC+04:00)</option>
-                    <option value="UTC">UTC (Coordinated Universal Time)</option>
+                    <option value="Asia/Kolkata">Asia/Kolkata (India Standard Time • IST • UTC+05:30)</option>
                   </select>
                 </div>
 

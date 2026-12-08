@@ -13,16 +13,30 @@ logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
-    APP_NAME: str = "CallMate AI"
+    APP_NAME: str = "Ai-personalcallassistant"
     APP_ENV: str = "development"
-    APP_DEBUG: bool = True
+    APP_DEBUG: bool = False
     API_V1_STR: str = "/api/v1"
     
-    # Security
+    # Security & Transport Hardening
     SECRET_KEY: str = Field(default=DEV_DEFAULT_SECRET_KEY)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    ALLOWED_HOSTS: List[str] = [
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "backend",
+        "test",
+        "testserver",
+    ]
+    TRUST_PROXY_HEADERS: bool = False
+    FORCE_HTTPS: bool = False
+    COOKIE_SECURE: bool = False
+    ENABLE_API_DOCS: bool = False
+    ENABLE_RATE_LIMITING: bool = True
+    ALLOW_DEV_OTP_BYPASS: bool = False
     
     # CORS
     FRONTEND_URL: str = "http://localhost:3000"
@@ -31,21 +45,37 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:8000",
-        "http://127.0.0.1:8000"
+        "http://127.0.0.1:8000",
+        "https://localhost:3000",
+        "https://127.0.0.1:3000",
     ]
     
     # Database (resolved inside backend/ when relative SQLite path is used)
     DATABASE_URL: str = f"sqlite+aiosqlite:///{(BACKEND_DIR / 'callmate.db').as_posix()}"
     
-    # Super Administrator Bootstrap
-    SUPERADMIN_EMAIL: str = "abhishekpatrot30@gmail.com"
-    SUPERADMIN_PASSWORD: str = "Abhi@1234"
-    SUPERADMIN_NAME: str = "Abhishek Patrot"
+    # Super Administrator Bootstrap (configure via environment variables; never commit real passwords)
+    SUPERADMIN_EMAIL: str = "admin@callmate.local"
+    SUPERADMIN_PASSWORD: str = ""
+    SUPERADMIN_NAME: str = "CallMate Admin"
     
     # AI Provider
+    AI_PROVIDER: str = "auto"
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4o-mini"
     GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_MODEL: str = "claude-3-5-haiku-latest"
+    AI_REQUEST_TIMEOUT_SECONDS: float = 15.0
+    AI_HEALTH_TIMEOUT_SECONDS: float = 5.0
+    AI_RATE_LIMIT_MAX_RETRIES: int = 1
+    AI_RATE_LIMIT_MAX_WAIT_SECONDS: float = 5.0
+    AI_CIRCUIT_BREAKER_THRESHOLD: int = 2
+    AI_CIRCUIT_BREAKER_COOLDOWN_SECONDS: int = 60
+    AI_QUOTA_COOLDOWN_SECONDS: int = 300
+    AI_VOICE_TURN_TIMEOUT_SECONDS: float = 6.0
+    AI_VOICE_DISCLOSURE_ENABLED: bool = True
+    AI_RECORDING_DISCLOSURE_ENABLED: bool = False
     DEFAULT_TTS_VOICE: str = "alloy"
     
     # Telephony Provider
@@ -82,7 +112,7 @@ class Settings(BaseSettings):
     CALLING_WINDOW_END_HOUR: int = 21
     ENFORCE_CALLING_WINDOW: bool = True
 
-    @field_validator("BACKEND_CORS_ORIGINS", mode="before")
+    @field_validator("BACKEND_CORS_ORIGINS", "ALLOWED_HOSTS", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: Any) -> List[str]:
         if isinstance(value, str):
@@ -129,10 +159,27 @@ def validate_production_security(fail_on_insecure: bool = True) -> None:
         return
 
     insecure_fields = []
-    if settings.SECRET_KEY in ("", DEV_DEFAULT_SECRET_KEY) or len(settings.SECRET_KEY) < 32:
+    if (
+        settings.SECRET_KEY in ("", DEV_DEFAULT_SECRET_KEY, "callmate-production-secret-key-32-chars-min", "replace-with-a-secure-32-byte-hex-key-in-production")
+        or len(settings.SECRET_KEY) < 32
+    ):
         insecure_fields.append("SECRET_KEY")
-    if settings.TELEPHONY_WEBHOOK_SECRET in ("", DEV_DEFAULT_WEBHOOK_SECRET) or len(settings.TELEPHONY_WEBHOOK_SECRET) < 16:
+    if (
+        settings.TELEPHONY_WEBHOOK_SECRET in ("", DEV_DEFAULT_WEBHOOK_SECRET, "replace-with-secure-webhook-secret-32-chars")
+        or len(settings.TELEPHONY_WEBHOOK_SECRET) < 16
+    ):
         insecure_fields.append("TELEPHONY_WEBHOOK_SECRET")
+    if settings.APP_DEBUG:
+        insecure_fields.append("APP_DEBUG (must be false in production)")
+    if settings.ALLOW_DEV_OTP_BYPASS:
+        insecure_fields.append("ALLOW_DEV_OTP_BYPASS (must be false in production)")
+    if settings.SUPERADMIN_PASSWORD in ("Abhi@1234", "ChangeMeInProduction123!", "ChangeThisAdminPassword123!"):
+        insecure_fields.append("SUPERADMIN_PASSWORD (default password rejected)")
+
+    for url_name, url_val in (("FRONTEND_URL", settings.FRONTEND_URL), ("BACKEND_PUBLIC_URL", settings.BACKEND_PUBLIC_URL)):
+        cleaned = (url_val or "").strip().lower()
+        if cleaned.startswith("http://") and not any(h in cleaned for h in ("localhost", "127.0.0.1")):
+            logger.warning("%s uses plain HTTP (%s); configure https:// for real-world user security.", url_name, url_val)
 
     if insecure_fields:
         msg = f"Insecure production configuration for {', '.join(insecure_fields)}; set strong secrets before running in production."

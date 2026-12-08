@@ -96,3 +96,21 @@
 .gradient-text {
   @apply bg-clip-text text-transparent bg-gradient-to-r from-brand-600 via-indigo-500 to-blue-500 dark:from-brand-400 dark:via-indigo-300 dark:to-blue-400;
 }
+
+/* Unified CallMate AI workspace theme for all authenticated options */
+.callmate-workspace .glass-card {
+  background: #ffffff;
+  border-color: #dce4d5;
+  box-shadow: 0 2px 12px -2px rgba(23, 32, 23, 0.04);
+}
+
+.dark .callmate-workspace .glass-card {
+  background: #191d19;
+  border-color: #262c26;
+  box-shadow: 0 8px 28px -8px rgba(0, 0, 0, 0.45);
+}
+
+.callmate-workspace .glass-card:hover {
+  border-color: rgba(183, 243, 74, 0.55);
+  box-shadow: 0 8px 24px -6px rgba(183, 243, 74, 0.14);
+}

@@ -1,603 +1,484 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
-import Link from "next/link";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  PhoneCall,
-  Calendar,
-  Sparkles,
-  Mic,
-  Users,
-  CheckCircle2,
-  Clock,
-  ArrowRight,
-  TrendingUp,
-  AlertTriangle,
-  FileText,
-  RotateCcw,
-  UserPlus,
-  RefreshCw
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
-import StatCard from "@/components/StatCard";
-import EmptyState from "@/components/EmptyState";
-import TranscriptModal from "@/components/TranscriptModal";
-import DashboardSidebar from "@/components/DashboardSidebar";
+import DashboardLayout from "@/components/dashboard/DashboardLayout";
+import WelcomeSection from "@/components/dashboard/WelcomeSection";
+import AssistantControlCard from "@/components/dashboard/AssistantControlCard";
+import StatisticsCard from "@/components/dashboard/StatisticsCard";
+import LiveCallCard from "@/components/dashboard/LiveCallCard";
+import QuickRuleCard, { type RulePreset } from "@/components/dashboard/QuickRuleCard";
+import RecentCalls from "@/components/dashboard/RecentCalls";
+import PhoneConnectionCard from "@/components/dashboard/PhoneConnectionCard";
 import QuickAddContactModal from "@/components/QuickAddContactModal";
-
-interface DashboardStats {
-  total_contacts: number;
-  upcoming_calls: number;
-  completed_calls: number;
-  failed_calls: number;
-  total_calls: number;
-  success_rate_percent: number;
-  total_duration_minutes: number;
-}
-
-interface UpcomingCall {
-  id: number;
-  contact_id: number;
-  contact_name: string;
-  contact_phone_masked: string;
-  message_id?: number | null;
-  message_title?: string | null;
-  message_preview?: string | null;
-  scheduled_time: string;
-  timezone: string;
-  language: string;
-  voice_identifier: string;
-  status: string;
-  can_cancel: boolean;
-}
-
-interface RecentActivity {
-  id: string;
-  activity_type: string;
-  title: string;
-  description: string;
-  timestamp: string;
-  metadata?: any;
-}
-
-interface RecentContact {
-  id: number;
-  name: string;
-  phone_masked: string;
-  email?: string | null;
-  relationship_type: string;
-  preferred_language: string;
-  created_at: string;
-}
-
-interface VoiceSummaryData {
-  preferred_voice: string;
-  preferred_language: string;
-  total_audio_assets: number;
-  has_voice_assets: boolean;
-  available_voices_count: number;
-}
+import CallDetailModal from "@/components/CallDetailModal";
+import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
+import type {
+  AssistantMemory,
+  InboundRoute,
+  NotificationItem,
+  UserPreference,
+} from "@/types/assistant";
 
 export default function DashboardPage() {
-  const { user, isLoading: authLoading } = useAuth();
+  const { user, isLoading: authLoading, logout } = useAuth();
   const router = useRouter();
-
-  // Dashboard Data State
-  const [stats, setStats] = useState<DashboardStats>({
-    total_contacts: 0,
-    upcoming_calls: 0,
-    completed_calls: 0,
-    failed_calls: 0,
-    total_calls: 0,
-    success_rate_percent: 0,
-    total_duration_minutes: 0,
-  });
-  const [upcomingCalls, setUpcomingCalls] = useState<UpcomingCall[]>([]);
-  const [recentActivities, setRecentActivities] = useState<RecentActivity[]>([]);
-  const [recentContacts, setRecentContacts] = useState<RecentContact[]>([]);
-  const [voiceSummary, setVoiceSummary] = useState<VoiceSummaryData>({
-    preferred_voice: "alloy",
-    preferred_language: "en",
-    total_audio_assets: 0,
-    has_voice_assets: false,
-    available_voices_count: 5,
-  });
 
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Modals & Interactivity
+  // Real Backend State
+  const [callHistory, setCallHistory] = useState<any[]>([]);
+  const [voicemails, setVoicemails] = useState<any[]>([]);
+  const [analyticsTrend, setAnalyticsTrend] = useState<any[]>([]);
+  const [preferences, setPreferences] = useState<UserPreference | null>(null);
+  const [inboundRoutes, setInboundRoutes] = useState<InboundRoute[]>([]);
+  const [memories, setMemories] = useState<AssistantMemory[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [aiOnline, setAiOnline] = useState(false);
+  const [activeProviderLabel, setActiveProviderLabel] = useState<string | undefined>(undefined);
+  const [telephonyProvider, setTelephonyProvider] = useState("mock");
+
+  // Interactive UI States
+  const [aiState, setAiState] = useState<AIAssistantState>("idle");
+  const [isUpdatingAvailability, setIsUpdatingAvailability] = useState(false);
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
-  const [selectedLogForTranscript, setSelectedLogForTranscript] = useState<any | null>(null);
+  const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
 
-  const loadDashboardData = useCallback(async (showRefreshing = false) => {
-    if (showRefreshing) setIsRefreshing(true);
-    setLoadError(null);
+  const [liveSession, setLiveSession] = useState<{
+    active: boolean;
+    muted: boolean;
+    startedAt: number | null;
+    lastTranscript: string;
+  }>({
+    active: false,
+    muted: false,
+    startedAt: null,
+    lastTranscript: "",
+  });
 
-    try {
-      // Fetch comprehensive authenticated dashboard overview
-      const data = await api.getDashboardOverview();
-      if (data) {
-        if (data.statistics) setStats(data.statistics);
-        if (data.upcoming_calls) setUpcomingCalls(data.upcoming_calls);
-        if (data.recent_activity) setRecentActivities(data.recent_activity);
-        if (data.recent_contacts) setRecentContacts(data.recent_contacts);
-        if (data.voice_summary) setVoiceSummary(data.voice_summary);
-      }
-    } catch (err: any) {
-      if (err?.status === 401) {
-        router.push("/login");
-        return;
-      }
-      console.error("Dashboard overview error:", err);
-      // Fallback to individual endpoints if available
+  const loadDashboardData = useCallback(
+    async (showRefreshing = false) => {
+      if (showRefreshing) setIsRefreshing(true);
+      setLoadError(null);
+
       try {
-        const [m] = await Promise.all([
-          api.getCallMetrics(),
-          api.listSchedules(),
-          api.listContacts("", 0, 5),
+        const [
+          historyRes,
+          vmRes,
+          analyticsRes,
+          prefRes,
+          routesRes,
+          memRes,
+          notifRes,
+          aiCapRes,
+          healthRes,
+        ] = await Promise.all([
+          api.listCallHistory({ limit: 30 }).catch(() => []),
+          api.listVoicemails().catch(() => []),
+          api.getAnalyticsSummary().catch(() => null),
+          api.getAssistantPreferences().catch(() => null),
+          api.listInboundRoutes().catch(() => []),
+          api.listAssistantMemories().catch(() => []),
+          api.listNotifications({ limit: 15 }).catch(() => ({ items: [], unread_count: 0, total: 0 })),
+          api.getAiCapabilities().catch(() => null),
+          fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
-        if (m) {
-          setStats((prev) => ({
-            ...prev,
-            upcoming_calls: m.scheduled_pending || 0,
-            completed_calls: m.completed_calls || 0,
-            failed_calls: m.failed_calls || 0,
-            total_calls: m.total_calls || 0,
-            success_rate_percent: m.success_rate_percent || 0,
-            total_duration_minutes: m.total_duration_minutes || 0,
-          }));
+
+        setCallHistory(Array.isArray(historyRes) ? historyRes : []);
+        setVoicemails(Array.isArray(vmRes) ? vmRes : []);
+        setAnalyticsTrend(analyticsRes?.activity_trend || []);
+        setPreferences(prefRes);
+        setInboundRoutes(Array.isArray(routesRes) ? routesRes : []);
+        setMemories(Array.isArray(memRes) ? memRes : []);
+        setNotifications(notifRes?.items || []);
+        setUnreadNotifications(notifRes?.unread_count || 0);
+
+        if (healthRes?.telephony_provider) {
+          setTelephonyProvider(healthRes.telephony_provider);
         }
-      } catch (innerErr: any) {
-        if (innerErr?.status === 401) {
+
+        const providers = aiCapRes?.providers || [];
+        const healthyProviders = providers.filter((p: any) => p.configured && p.healthy);
+        const online = healthyProviders.length > 0 || providers.length > 0;
+        setAiOnline(online);
+        if (healthyProviders[0]) {
+          setActiveProviderLabel(healthyProviders[0].display_name || healthyProviders[0].provider);
+        }
+        setAiState((prev) =>
+          prev === "listening" || prev === "speaking" || prev === "thinking" || prev === "processing"
+            ? prev
+            : online
+            ? "ready"
+            : "offline"
+        );
+      } catch (err: any) {
+        if (err?.status === 401) {
           router.push("/login");
           return;
         }
-        setLoadError("Unable to connect to the backend server. Please verify your connection.");
+        setLoadError("Unable to refresh dashboard data. Check your connection and retry.");
+        setAiState("error");
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
       }
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  }, [router]);
+    },
+    [router]
+  );
 
   useEffect(() => {
     if (!authLoading && !user) {
       router.push("/login");
       return;
     }
-
     if (user && !user.onboarding_completed) {
       router.push("/onboarding");
       return;
     }
-
     if (user) {
       loadDashboardData();
     }
   }, [user, authLoading, router, loadDashboardData]);
 
-  const handleCancelCall = async (id: number) => {
-    if (!confirm("Are you sure you want to cancel this scheduled call?")) return;
+  const primaryRoute = useMemo(() => {
+    return inboundRoutes.find((r) => r.is_active) || inboundRoutes[0] || null;
+  }, [inboundRoutes]);
+
+  // Genuine statistics derived directly from database records (never fabricated)
+  const callStats = useMemo(() => {
+    const inboundCalls = callHistory.filter(
+      (c) =>
+        String(c.direction || "").toUpperCase() === "INBOUND" ||
+        c.telephony_provider === "twilio_inbound"
+    );
+    const aiAnswered = callHistory.filter((c) => {
+      const outcome = String(c.call_outcome || "").toUpperCase();
+      return (
+        outcome === "AI_AUTO_ANSWERED" ||
+        (String(c.direction || "").toUpperCase() === "INBOUND" &&
+          String(c.status || "").toUpperCase() === "COMPLETED")
+      );
+    }).length;
+    const messagesCollected = voicemails.filter(
+      (v) => v.voicemail_saved || String(v.call_outcome || "").toUpperCase() === "VOICEMAIL"
+    ).length;
+    const missedOrEscalated = callHistory.filter((c) => {
+      const outcome = String(c.call_outcome || "").toUpperCase();
+      const status = String(c.status || "").toUpperCase();
+      return outcome === "MISSED" || outcome === "HANDOFF" || status === "FAILED";
+    }).length;
+
+    return {
+      totalIncoming: inboundCalls.length,
+      aiAnswered,
+      messagesCollected,
+      missedOrEscalated,
+    };
+  }, [callHistory, voicemails]);
+
+  const activeBackendCall = useMemo(() => {
+    return (
+      callHistory.find((c) => String(c.status || "").toUpperCase() === "IN_PROGRESS") || null
+    );
+  }, [callHistory]);
+
+  const handleChangeAvailability = async (
+    mode: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY" | "PAUSED"
+  ) => {
+    if (!primaryRoute) return;
+    setIsUpdatingAvailability(true);
+    setLoadError(null);
     try {
-      await api.cancelSchedule(id);
-      await loadDashboardData(true);
-    } catch (e: any) {
-      alert(e.message || "Failed to cancel call schedule.");
+      const updated =
+        mode === "PAUSED"
+          ? await api.updateInboundRoute(primaryRoute.id, { is_active: false })
+          : await api.updateInboundRoute(primaryRoute.id, {
+              is_active: true,
+              answer_mode: mode,
+            });
+      setInboundRoutes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err: any) {
+      setLoadError(err?.message || "Could not update call availability mode.");
+    } finally {
+      setIsUpdatingAvailability(false);
     }
   };
 
-  const formatRelativeTime = (dateString: string): string => {
-    try {
-      const date = new Date(dateString);
-      const now = new Date();
-      const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
-      if (diffSec < 60) return "Just now";
-      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-      if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
-      return date.toLocaleDateString("en-IN", { month: "short", day: "numeric" });
-    } catch {
-      return dateString;
+  const handleToggleRule = async (
+    preset: RulePreset,
+    currentlyActive: boolean,
+    existing?: AssistantMemory
+  ) => {
+    if (existing) {
+      const updated = await api.updateAssistantMemory(existing.id, {
+        is_active: !currentlyActive,
+      });
+      setMemories((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } else {
+      const created = await api.createAssistantMemory({
+        category: preset.category,
+        memory_key: preset.memoryKey,
+        content: preset.defaultInstruction,
+        approved_by_user: true,
+      });
+      setMemories((prev) => [created, ...prev]);
     }
   };
 
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return "Good Morning";
-    if (hour < 17) return "Good Afternoon";
-    return "Good Evening";
+  const handleSaveRuleInstruction = async (
+    preset: RulePreset,
+    instructionText: string,
+    existing?: AssistantMemory
+  ) => {
+    if (existing) {
+      const updated = await api.updateAssistantMemory(existing.id, {
+        content: instructionText,
+        is_active: true,
+      });
+      setMemories((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } else {
+      const created = await api.createAssistantMemory({
+        category: preset.category,
+        memory_key: preset.memoryKey,
+        content: instructionText,
+        approved_by_user: true,
+      });
+      setMemories((prev) => [created, ...prev]);
+    }
   };
 
-  const getTodayFormatted = () => {
-    return new Date().toLocaleDateString("en-IN", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-      timeZone: user?.timezone || "Asia/Kolkata",
-    });
+  const handleSaveRoute = async (payload: {
+    routeId?: string;
+    phoneNumber: string;
+    handoffPhoneNumber: string;
+    answerMode: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY";
+    ringTimeoutSeconds: number;
+    voicemailEnabled: boolean;
+  }) => {
+    if (payload.routeId) {
+      const updated = await api.updateInboundRoute(payload.routeId, {
+        handoff_phone_number: payload.handoffPhoneNumber || null,
+        answer_mode: payload.answerMode,
+        ring_timeout_seconds: payload.ringTimeoutSeconds,
+        voicemail_enabled: payload.voicemailEnabled,
+        is_active: true,
+      });
+      setInboundRoutes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } else {
+      const created = await api.createInboundRoute({
+        phone_number: payload.phoneNumber,
+        language: (user?.preferred_language as "en" | "hi" | "kn") || "en",
+        handoff_phone_number: payload.handoffPhoneNumber || undefined,
+        answer_mode: payload.answerMode,
+        ring_timeout_seconds: payload.ringTimeoutSeconds,
+        voicemail_enabled: payload.voicemailEnabled,
+        ai_disclosure_enabled: true,
+      });
+      setInboundRoutes((prev) => [created, ...prev]);
+    }
   };
 
-  const langNames: Record<string, string> = {
-    en: "English",
-    kn: "ಕನ್ನಡ (Kannada)",
-    hi: "हिंदी (Hindi)",
+  const handleEndLiveSession = async () => {
+    const durationSec = liveSession.startedAt
+      ? Math.max(1, Math.round((Date.now() - liveSession.startedAt) / 1000))
+      : 5;
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    if (liveSession.lastTranscript.trim()) {
+      try {
+        await api.completeLiveCall({
+          recipient_phone: user?.phone || "+918000000000",
+          language: (user?.preferred_language as "en" | "hi" | "kn") || "en",
+          status: "COMPLETED",
+          duration_seconds: durationSec,
+          transcript: liveSession.lastTranscript,
+        });
+        await loadDashboardData(false);
+      } catch {
+        // Non-fatal if user ended an empty session
+      }
+    }
+
+    setLiveSession({ active: false, muted: false, startedAt: null, lastTranscript: "" });
+    setAiState(aiOnline ? "ready" : "offline");
+  };
+
+  const handleMarkNotificationRead = async (id: string) => {
+    await api.markNotificationRead(id);
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    setUnreadNotifications((c) => Math.max(0, c - 1));
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    await api.markAllNotificationsRead();
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadNotifications(0);
   };
 
   if (authLoading || (isLoading && !user)) {
     return (
-      <div className="py-24 text-center space-y-4">
-        <div className="w-10 h-10 border-4 border-brand-500 border-t-transparent rounded-full animate-spin mx-auto" />
-        <p className="text-xs text-slate-500 font-semibold tracking-wide">
-          Loading your personal workspace...
-        </p>
+      <div className="min-h-screen bg-[#F6F8F4] dark:bg-[#090B0A] flex items-center justify-center p-6">
+        <div className="space-y-4 w-full max-w-4xl">
+          <div className="h-24 rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] animate-pulse" />
+          <div className="h-48 rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] animate-pulse" />
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-28 rounded-2xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] animate-pulse"
+              />
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col lg:flex-row gap-6">
-      {/* Desktop Sidebar + Mobile Header Navigation */}
-      <DashboardSidebar onQuickAddContact={() => setIsAddContactOpen(true)} />
-
-      {/* Main Dashboard Content Area */}
-      <div className="flex-1 min-w-0 space-y-6">
-        {/* Welcome Section */}
-        <div className="glass-card p-6 sm:p-7 rounded-3xl border border-slate-200/90 dark:border-slate-800/80 shadow-card relative overflow-hidden">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300 border border-brand-200/60 dark:border-brand-800/60">
-                  {getTodayFormatted()}
-                </span>
-                <span className="text-xs text-slate-300 dark:text-slate-700">·</span>
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                  {user?.phone || "Active Workspace"}
-                </span>
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                {getGreeting()}, {user?.full_name?.split(" ")[0] || "there"}
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Manage your messages, voice recordings, scheduled calls, and activity.
-              </p>
-            </div>
-
-            {/* Welcome Action Buttons */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                onClick={() => loadDashboardData(true)}
-                disabled={isRefreshing}
-                className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors shadow-2xs"
-                title="Refresh dashboard"
-              >
-                <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-brand-500" : ""}`} />
-              </button>
-
-              <button
-                onClick={() => setIsAddContactOpen(true)}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-brand-600 dark:hover:bg-brand-500 shadow-xs transition-all"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Add Contact</span>
-              </button>
-            </div>
+    <DashboardLayout
+      pageTitle="Overview"
+      aiState={aiState}
+      notifications={notifications}
+      unreadCount={unreadNotifications}
+      onMarkNotificationRead={handleMarkNotificationRead}
+      onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+      onSelectCallDetail={(id) => setSelectedCallId(id)}
+      user={user}
+      onLogout={logout}
+    >
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
           </div>
-        </div>
-
-        {/* Error State Banner if needed */}
-        {loadError && (
-          <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{loadError}</span>
-            </div>
-            <button
-              onClick={() => loadDashboardData(true)}
-              className="px-3 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-500 transition-colors"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* Quick Actions Row matching Screen 4 (New Message | Record Voice | Schedule Call) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <Link
-            href="/composer"
-            className="glass-card p-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/30 hover:border-indigo-400 transition-all flex items-center gap-3.5 group"
+          <button
+            type="button"
+            onClick={() => loadDashboardData(true)}
+            className="px-3 py-1.5 rounded-lg bg-rose-500 text-white font-bold"
           >
-            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900 dark:text-white">New Message</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">AI Voice • KN / EN / HI</p>
-            </div>
-          </Link>
-
-          <Link
-            href="/voices"
-            className="glass-card p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/30 hover:border-emerald-400 transition-all flex items-center gap-3.5 group"
-          >
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
-              <Mic className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900 dark:text-white">Record Voice</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Your Own Voice Studio</p>
-            </div>
-          </Link>
-
-          <Link
-            href="/schedules"
-            className="glass-card p-4 rounded-2xl border border-purple-200/80 dark:border-purple-900/50 bg-purple-50/40 dark:bg-purple-950/30 hover:border-purple-400 transition-all flex items-center gap-3.5 group"
-          >
-            <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-xs group-hover:scale-105 transition-transform">
-              <Calendar className="w-5 h-5" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900 dark:text-white">Schedule Call</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Pick Time & Language</p>
-            </div>
-          </Link>
+            Retry
+          </button>
         </div>
+      )}
 
-        {/* 4 Statistics Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-          <StatCard
-            title="Total Contacts"
-            value={stats.total_contacts}
-            subtitle={stats.total_contacts === 0 ? "No contacts yet" : "Saved contacts"}
-            icon={Users}
-            color="indigo"
-          />
-          <StatCard
-            title="Upcoming Calls"
-            value={stats.upcoming_calls}
-            subtitle={stats.upcoming_calls === 0 ? "No pending calls" : "Scheduled calls"}
-            icon={Calendar}
-            color="blue"
-          />
-          <StatCard
-            title="Completed Calls"
-            value={stats.completed_calls}
-            subtitle={`${stats.total_duration_minutes} min duration`}
-            icon={CheckCircle2}
-            color="emerald"
-          />
-          <StatCard
-            title="Failed Calls"
-            value={stats.failed_calls}
-            subtitle={`Success rate: ${stats.success_rate_percent}%`}
-            icon={AlertTriangle}
-            color="rose"
-          />
-        </div>
+      {/* A. Welcome Section */}
+      <WelcomeSection
+        userName={user?.full_name}
+        primaryRoute={primaryRoute}
+        aiOnline={aiOnline}
+        isUpdatingAvailability={isUpdatingAvailability}
+        onChangeAvailability={handleChangeAvailability}
+        onRefresh={() => loadDashboardData(true)}
+        isRefreshing={isRefreshing}
+        onQuickAddContact={() => setIsAddContactOpen(true)}
+      />
 
-        {/* Two Column Grid: Upcoming Calls & Recent Activity */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Upcoming Scheduled Calls */}
-          <div className="glass-card p-6 rounded-3xl border border-slate-200/90 dark:border-slate-800/80 shadow-card flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200/70 dark:border-slate-800/70">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 flex items-center justify-center">
-                    <Calendar className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Upcoming Scheduled Calls
-                    </h3>
-                    <p className="text-[10px] text-slate-400">
-                      Scheduled in {user?.timezone || "Asia/Kolkata"}
-                    </p>
-                  </div>
-                </div>
-                <Link
-                  href="/schedules"
-                  className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
-                >
-                  <span>View all</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
+      {/* B. Featured AI Assistant Card */}
+      <AssistantControlCard
+        assistantName={preferences?.assistant_name || "CallMate"}
+        aiOnline={aiOnline}
+        activeProviderLabel={activeProviderLabel}
+        aiState={aiState}
+        onStateChange={setAiState}
+        defaultLanguage={preferences?.preferred_language || user?.preferred_language || "en"}
+        timezone={preferences?.timezone || user?.timezone || "Asia/Kolkata"}
+        liveSessionActive={liveSession.active}
+        liveSessionMuted={liveSession.muted}
+        onVoiceSessionStateChange={setLiveSession}
+        onToggleEndLiveCall={() => {
+          if (liveSession.active) {
+            handleEndLiveSession();
+          } else {
+            setLiveSession({
+              active: true,
+              muted: false,
+              startedAt: Date.now(),
+              lastTranscript: "",
+            });
+          }
+        }}
+      />
 
-              {isLoading ? (
-                <div className="py-8 space-y-3">
-                  <div className="h-16 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse" />
-                  <div className="h-16 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse" />
-                </div>
-              ) : upcomingCalls.length === 0 ? (
-                <EmptyState
-                  icon={Calendar}
-                  title="No upcoming calls"
-                  description="You have no calls scheduled right now. Schedule your first automated voice call."
-                  actionText="Schedule Your First Call"
-                  actionHref="/schedules"
-                />
-              ) : (
-                <div className="space-y-3 mt-4">
-                  {upcomingCalls.map((item) => (
-                    <div
-                      key={item.id}
-                      className="p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-slate-900/40 hover:border-brand-300 dark:hover:border-brand-700 transition-colors"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {item.contact_name}
-                            </p>
-                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                              {item.contact_phone_masked}
-                            </span>
-                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full uppercase bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                              {item.status}
-                            </span>
-                          </div>
+      {/* C. Call Statistics (4 Metric Cards + Live Chart) */}
+      <StatisticsCard
+        totalIncoming={callStats.totalIncoming}
+        aiAnswered={callStats.aiAnswered}
+        messagesCollected={callStats.messagesCollected}
+        missedOrEscalated={callStats.missedOrEscalated}
+        trend={analyticsTrend}
+        isLoading={isLoading}
+      />
 
-                          {item.message_preview && (
-                            <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 line-clamp-1 italic">
-                              &ldquo;{item.message_preview}&rdquo;
-                            </p>
-                          )}
+      {/* D & G. Live Call Panel + Phone Number Connection */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <LiveCallCard
+          activeBackendCall={activeBackendCall}
+          liveSessionActive={liveSession.active}
+          liveSessionMuted={liveSession.muted}
+          liveSessionStartedAt={liveSession.startedAt}
+          lastTranscript={liveSession.lastTranscript}
+          primaryRoute={primaryRoute}
+          assistantName={preferences?.assistant_name || "CallMate"}
+          onToggleMute={() =>
+            setLiveSession((prev) => ({ ...prev, muted: !prev.muted }))
+          }
+          onEndLiveSession={handleEndLiveSession}
+          onStartQuickVoiceCall={() => {
+            setLiveSession({
+              active: true,
+              muted: false,
+              startedAt: Date.now(),
+              lastTranscript: "",
+            });
+            setAiState("listening");
+          }}
+        />
 
-                          <div className="flex items-center gap-3 text-[10px] text-slate-500 mt-2 flex-wrap">
-                            <span className="flex items-center gap-1">
-                              <Clock className="w-3 h-3 text-brand-500" />
-                              {new Date(item.scheduled_time).toLocaleString("en-IN", {
-                                month: "short",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                                timeZone: item.timezone || "Asia/Kolkata",
-                              })}
-                            </span>
-                            <span>•</span>
-                            <span>Lang: {item.language.toUpperCase()}</span>
-                            <span>•</span>
-                            <span>Voice: {item.voice_identifier}</span>
-                          </div>
-                        </div>
-
-                        {item.can_cancel && (
-                          <button
-                            onClick={() => handleCancelCall(item.id)}
-                            className="text-[11px] font-semibold text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/50 px-2 py-1 rounded-lg transition-colors shrink-0"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Recent Activity Timeline */}
-          <div className="glass-card p-6 rounded-3xl border border-slate-200/90 dark:border-slate-800/80 shadow-card flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between pb-3 border-b border-slate-200/70 dark:border-slate-800/70">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 flex items-center justify-center">
-                    <TrendingUp className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Recent Activity
-                    </h3>
-                    <p className="text-[10px] text-slate-400">
-                      Your latest calls, schedules, and messages
-                    </p>
-                  </div>
-                </div>
-                <Link
-                  href="/history"
-                  className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline flex items-center gap-1"
-                >
-                  <span>Full history</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-
-              {isLoading ? (
-                <div className="py-8 space-y-3">
-                  <div className="h-14 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse" />
-                  <div className="h-14 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse" />
-                </div>
-              ) : recentActivities.length === 0 ? (
-                <EmptyState
-                  icon={PhoneCall}
-                  title="No activity yet"
-                  description="Your activity will appear here when you start using CallMate AI."
-                  actionText="Write Your First Message"
-                  actionHref="/composer"
-                />
-              ) : (
-                <div className="space-y-3 mt-4">
-                  {recentActivities.map((act) => {
-                    const isCompleted = act.activity_type === "CALL_COMPLETED";
-                    const isFailed = act.activity_type === "CALL_FAILED";
-                    const isCancelled = act.activity_type === "CALL_CANCELLED";
-                    const isScheduled = act.activity_type === "CALL_SCHEDULED";
-                    const isContact = act.activity_type === "CONTACT_ADDED";
-
-                    return (
-                      <div
-                        key={act.id}
-                        className="p-3 rounded-2xl border border-slate-200/70 dark:border-slate-800/70 bg-white/40 dark:bg-slate-900/30 flex items-start gap-3"
-                      >
-                        <div
-                          className={`w-8 h-8 rounded-xl shrink-0 flex items-center justify-center mt-0.5 ${
-                            isCompleted
-                              ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60"
-                              : isFailed
-                              ? "bg-rose-50 text-rose-600 dark:bg-rose-950/60"
-                              : isCancelled
-                              ? "bg-amber-50 text-amber-600 dark:bg-amber-950/60"
-                              : isScheduled
-                              ? "bg-blue-50 text-blue-600 dark:bg-blue-950/60"
-                              : isContact
-                              ? "bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60"
-                              : "bg-purple-50 text-purple-600 dark:bg-purple-950/60"
-                          }`}
-                        >
-                          {isCompleted ? (
-                            <CheckCircle2 className="w-4 h-4" />
-                          ) : isFailed ? (
-                            <AlertTriangle className="w-4 h-4" />
-                          ) : isCancelled ? (
-                            <RotateCcw className="w-4 h-4" />
-                          ) : isScheduled ? (
-                            <Calendar className="w-4 h-4" />
-                          ) : isContact ? (
-                            <Users className="w-4 h-4" />
-                          ) : (
-                            <Sparkles className="w-4 h-4" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {act.title}
-                            </p>
-                            <span className="text-[10px] text-slate-400 shrink-0">
-                              {formatRelativeTime(act.timestamp)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                            {act.description}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        <PhoneConnectionCard
+          userPhone={user?.phone}
+          phoneVerified={Boolean(user?.phone_verified)}
+          primaryRoute={primaryRoute}
+          telephonyProvider={telephonyProvider}
+          onSaveRoute={handleSaveRoute}
+        />
       </div>
 
-      {/* Quick Add Contact Modal */}
+      {/* E. Quick Call Rules */}
+      <QuickRuleCard
+        memories={memories}
+        onToggleRule={handleToggleRule}
+        onSaveRuleInstruction={handleSaveRuleInstruction}
+      />
+
+      {/* F. Recent Calls */}
+      <RecentCalls
+        calls={callHistory.slice(0, 8)}
+        timezone={preferences?.timezone || user?.timezone || "Asia/Kolkata"}
+        isLoading={isLoading}
+        onViewDetails={(id) => setSelectedCallId(id)}
+      />
+
       <QuickAddContactModal
         isOpen={isAddContactOpen}
         onClose={() => setIsAddContactOpen(false)}
-        onContactAdded={() => loadDashboardData(true)}
+        onContactAdded={() => loadDashboardData(false)}
       />
 
-      {/* Transcript Modal */}
-      <TranscriptModal
-        callLog={selectedLogForTranscript}
-        onClose={() => setSelectedLogForTranscript(null)}
+      <CallDetailModal
+        callLogId={selectedCallId}
+        onClose={() => setSelectedCallId(null)}
+        onRetrySuccess={() => loadDashboardData(false)}
       />
-    </div>
+    </DashboardLayout>
   );
 }

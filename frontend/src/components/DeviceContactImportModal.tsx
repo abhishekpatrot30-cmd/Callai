@@ -49,6 +49,13 @@ function isPhoneValid(raw: string): boolean {
   return digits.length >= 7 && digits.length <= 15;
 }
 
+const VALID_EMAIL_REGEX = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
+
+function sanitizeOptionalEmail(raw?: string | null): string | undefined {
+  const cleaned = (raw || "").trim().toLowerCase();
+  return cleaned && VALID_EMAIL_REGEX.test(cleaned) ? cleaned : undefined;
+}
+
 function parseCsvLine(line: string): string[] {
   const result: string[] = [];
   let current = "";
@@ -131,7 +138,7 @@ function parseVCard(text: string): ParsedContact[] {
       last_name: lastName,
       name: fullName,
       phone,
-      email: email || undefined,
+      email: sanitizeOptionalEmail(email),
       company: company || undefined,
       selected: valid,
       isValidPhone: valid,
@@ -200,7 +207,7 @@ export default function DeviceContactImportModal({
             last_name: split.last,
             name: split.full || "Contact",
             phone: rawPhone,
-            email: rawEmail || undefined,
+            email: sanitizeOptionalEmail(rawEmail),
             selected: valid,
             isValidPhone: valid,
           };
@@ -317,7 +324,7 @@ export default function DeviceContactImportModal({
             last_name: lName,
             name: fullName,
             phone: phoneVal,
-            email: emailIdx !== -1 && cols[emailIdx] ? cols[emailIdx].trim() : undefined,
+            email: emailIdx !== -1 && cols[emailIdx] ? sanitizeOptionalEmail(cols[emailIdx]) : undefined,
             company: compIdx !== -1 && cols[compIdx] ? cols[compIdx].trim() : undefined,
             selected: valid,
             isValidPhone: valid,
@@ -376,7 +383,7 @@ export default function DeviceContactImportModal({
 
       const split = splitName(parts[0] || `Contact ${idx + 1}`);
       const phone = parts[1] || "";
-      const email = parts[2] && parts[2].includes("@") ? parts[2] : undefined;
+      const email = parts[2] ? sanitizeOptionalEmail(parts[2]) : undefined;
       const valid = isPhoneValid(phone);
       parsed.push({
         id: `paste-${idx}-${Date.now()}`,

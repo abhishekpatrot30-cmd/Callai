@@ -28,6 +28,7 @@ from backend.app.models.automation import (
 from backend.app.models.telephony import ProviderWebhookEvent, CallAttempt
 from backend.app.services.automation_service import compute_next_run_utc, ensure_pending_job_for_automation
 from backend.app.services.telephony_service import TelephonyService
+from backend.app.services.voice_orchestrator_service import VoiceOrchestratorService
 
 logger = logging.getLogger(__name__)
 
@@ -57,36 +58,54 @@ def _verify_twilio_signature(request_url: str, params: Dict[str, Any], signature
 
 def _resolve_webhook_request_url(request: Request) -> str:
     url_str = str(request.url)
-    fwd_proto = request.headers.get("X-Forwarded-Proto")
-    fwd_host = request.headers.get("X-Forwarded-Host")
-    if fwd_proto and fwd_host:
+    fwd_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
+    fwd_host = (request.headers.get("X-Forwarded-Host") or "").strip()
+    if fwd_proto in ("http", "https") and fwd_host and all(c.isalnum() or c in ".-:[]" for c in fwd_host):
         path = request.url.path
         query = f"?{request.url.query}" if request.url.query else ""
         return f"{fwd_proto}://{fwd_host}{path}{query}"
-    if fwd_proto and url_str.startswith("http://") and fwd_proto == "https":
+    if fwd_proto == "https" and url_str.startswith("http://"):
         return "https://" + url_str[len("http://"):]
     return url_str
 
 
-def _twiml_say_response(message_text: str, language: str = "en", voice_id: str = "alloy") -> Response:
-    lang_code, default_twilio_voice = TWILIO_LANG_VOICE_MAP.get((language or "en").lower(), ("en-IN", "Polly.Aditi"))
+def _resolve_twilio_voice(language: str = "en", voice_id: str = "alloy") -> tuple[str, str]:
+    lang = (language or "en").lower()
+    lang_code, default_twilio_voice = TWILIO_LANG_VOICE_MAP.get(lang, ("en-IN", "Polly.Aditi"))
     twilio_voice = default_twilio_voice
-    if language == "kn":
+    if lang == "kn":
         twilio_voice = "Google.kn-IN-Standard-A"
-    elif language == "hi":
+    elif lang == "hi":
         twilio_voice = "Polly.Aditi"
     elif voice_id in ("echo", "hindi_male"):
-        twilio_voice = "Google.hi-IN-Standard-B" if language == "hi" else "Google.en-IN-Standard-B"
+        twilio_voice = "Google.hi-IN-Standard-B" if lang == "hi" else "Google.en-IN-Standard-B"
+    return lang_code, twilio_voice
 
+
+def _twiml_say_response(
+    message_text: str,
+    language: str = "en",
+    voice_id: str = "alloy",
+    gather_action_url: Optional[str] = None,
+) -> Response:
+    lang_code, twilio_voice = _resolve_twilio_voice(language, voice_id)
     safe_text = xml_escape(message_text or "Hello, this is CallMate AI calling with your scheduled message.")
+    gather_block = ""
+    if gather_action_url:
+        gather_block = (
+            f'<Gather input="speech dtmf" language="{xml_escape(lang_code)}" '
+            f'action="{xml_escape(gather_action_url)}" method="POST" timeout="4"/>'
+        )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(twilio_voice)}">{safe_text}</Say></Response>'
+        f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(twilio_voice)}">{safe_text}</Say>'
+        f'{gather_block}</Response>'
     )
     return Response(content=xml, media_type="application/xml")
 
 
-@router.api_route("/telephony/twiml/{schedule_id}", methods=["GET", "POST"])
+@router.post("/telephony/twiml/{schedule_id}")
+@router.get("/telephony/twiml/{schedule_id}", include_in_schema=False)
 async def telephony_twiml_for_schedule(
     schedule_id: int,
     request: Request,
@@ -145,25 +164,72 @@ async def telephony_twiml_for_schedule(
             xml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Play>{xml_escape(play_url)}</Play></Response>'
             return Response(content=xml, media_type="application/xml")
 
-    message_text = (
+    base_msg = (
         schedule.message.content
         if schedule.message and schedule.message.content
-        else f"Hello {schedule.contact.name if schedule.contact else ''}, this is CallMate AI calling with your scheduled update."
+        else (
+            f"Hello {schedule.contact.name if schedule.contact else ''}, I am calling regarding {schedule.call_purpose}."
+            if schedule.call_purpose
+            else f"Hello {schedule.contact.name if schedule.contact else ''}, this is CallMate AI calling with your scheduled update."
+        )
     )
+    if settings.AI_VOICE_DISCLOSURE_ENABLED and "ai" not in base_msg.lower() and "callmate" not in base_msg.lower():
+        disclosure = VoiceOrchestratorService.build_ai_and_recording_disclosure(
+            language=schedule.language,
+            include_ai_identity=True,
+            include_recording_notice=bool(settings.AI_RECORDING_DISCLOSURE_ENABLED),
+        )
+        message_text = f"{disclosure} {base_msg}".strip()
+    else:
+        message_text = base_msg
+    base_url = TelephonyService.get_public_base_url()
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    outbound_gather = f"{base_url}{api_prefix}/webhooks/telephony/outbound/gather?schedule_id={schedule.id}&turn=1"
     return _twiml_say_response(
         message_text=message_text,
         language=schedule.language,
         voice_id=schedule.voice_identifier,
+        gather_action_url=outbound_gather,
     )
 
 
-@router.api_route("/telephony/twiml", methods=["GET", "POST"])
+@router.post("/telephony/twiml")
+@router.get("/telephony/twiml", include_in_schema=False)
 async def telephony_twiml_generic(
+    request: Request,
     msg: str = Query(default="Hello, this is CallMate AI calling."),
     language: str = Query(default="en"),
     voice: str = Query(default="alloy"),
+    expires: Optional[int] = Query(default=None),
+    sig: Optional[str] = Query(default=None),
 ):
-    """Generic TwiML endpoint for direct calls without a schedule record."""
+    """Generic TwiML endpoint for direct calls with HMAC/Twilio signature protection."""
+    twilio_sig = request.headers.get("X-Twilio-Signature")
+    is_production = settings.APP_ENV.lower() == "production"
+
+    if sig is not None or expires is not None:
+        if sig is None or expires is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid TwiML signature parameters")
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        if expires < now_ts:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="TwiML link expired")
+        expected_sig = TelephonyService.sign_generic_twiml_access(msg, language, voice, expires)
+        if not hmac.compare_digest(expected_sig, sig):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid TwiML signature")
+    elif is_production:
+        if not twilio_sig:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing TwiML authorization signature")
+        _, auth_token, _ = TelephonyService.resolve_twilio_credentials()
+        resolved_url = _resolve_webhook_request_url(request)
+        params: Dict[str, Any] = {}
+        if request.method.upper() == "POST":
+            try:
+                params = dict(await request.form())
+            except Exception:
+                params = {}
+        if not _verify_twilio_signature(resolved_url, params, twilio_sig, auth_token):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Twilio TwiML signature")
+
     return _twiml_say_response(message_text=msg, language=language, voice_id=voice)
 
 
@@ -191,15 +257,21 @@ async def serve_signed_twiml_audio(
     if not schedule:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled audio asset not found")
 
+    from backend.app.services.storage_service import StorageService
+
     a_res = await db.execute(select(AudioAsset).where(AudioAsset.id == asset_id))
     asset = a_res.scalars().first()
-    if not asset or not asset.file_path or not os.path.exists(asset.file_path):
+    if not asset or not asset.file_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio file not found")
 
-    return FileResponse(asset.file_path, media_type=asset.mime_type or "audio/wav")
+    safe_path = StorageService.resolve_safe_audio_path(asset.file_path)
+    if not safe_path.exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio file not found")
+
+    return FileResponse(str(safe_path), media_type=asset.mime_type or "audio/wav")
 
 
-@router.post("/telephony-callback")
+@router.post("/telephony-callback", include_in_schema=False)
 @router.post("/telephony/callback")
 async def telephony_provider_callback(
     request: Request,
@@ -342,6 +414,11 @@ async def telephony_provider_callback(
             elif schedule.status == CallStatus.FAILED:
                 summary_text = f"Outbound {settings.TELEPHONY_PROVIDER} call failed: {error_message or raw_status}."
 
+            call_outcome = (
+                "MISSED"
+                if raw_status in ("BUSY", "NO-ANSWER", "NO_ANSWER")
+                else schedule.status.value
+            )
             if not call_log:
                 call_log = CallLog(
                     user_id=schedule.user_id,
@@ -350,10 +427,14 @@ async def telephony_provider_callback(
                     message_id=schedule.message_id,
                     audio_asset_id=schedule.audio_asset_id,
                     language=schedule.language,
+                    direction="OUTBOUND",
                     recipient_phone=schedule.contact.phone if schedule.contact else "Unknown",
                     telephony_provider=attempt.telephony_provider if attempt else settings.TELEPHONY_PROVIDER,
                     telephony_call_sid=call_sid,
                     status=schedule.status,
+                    call_outcome=call_outcome,
+                    call_purpose=schedule.call_purpose,
+                    recording_disclosed=bool(settings.AI_RECORDING_DISCLOSURE_ENABLED),
                     duration_seconds=duration,
                     failure_reason=str(error_message) if schedule.status == CallStatus.FAILED and error_message else None,
                     transcript=schedule.message.content if schedule.message else None,
@@ -364,6 +445,9 @@ async def telephony_provider_callback(
                 db.add(call_log)
             else:
                 call_log.status = schedule.status
+                call_log.call_outcome = call_outcome
+                if schedule.call_purpose and not call_log.call_purpose:
+                    call_log.call_purpose = schedule.call_purpose
                 call_log.duration_seconds = duration
                 if call_sid:
                     call_log.telephony_call_sid = call_sid
@@ -458,6 +542,25 @@ async def telephony_provider_callback(
             )
         await db.commit()
         logger.info(f"Processed carrier callback for SID {call_sid}: schedule #{schedule.id} -> {schedule.status.value}")
+    elif call_sid:
+        # Inbound or direct call completion callback without a CallSchedule
+        inb_log = (
+            await db.execute(select(CallLog).where(CallLog.telephony_call_sid == call_sid))
+        ).scalars().first()
+        if inb_log:
+            now = datetime.now(timezone.utc)
+            if raw_status in ("BUSY", "NO-ANSWER", "NO_ANSWER", "FAILED", "CANCELED", "CANCELLED"):
+                inb_log.status = CallStatus.FAILED if raw_status != "CANCELED" else CallStatus.CANCELLED
+                inb_log.call_outcome = "MISSED" if raw_status in ("BUSY", "NO-ANSWER", "NO_ANSWER") else raw_status
+            elif raw_status in ("COMPLETED", "ANSWERED"):
+                inb_log.status = CallStatus.COMPLETED
+                inb_log.call_outcome = inb_log.call_outcome or "COMPLETED"
+            if duration > 0:
+                inb_log.duration_seconds = duration
+            inb_log.ended_at = inb_log.ended_at or now
+            webhook_event.processed = True
+            webhook_event.processing_notes = f"Updated call_log #{inb_log.id} outcome -> {raw_status}"
+            await db.commit()
 
     return {"status": "processed", "call_sid": call_sid, "raw_status": raw_status}
 
@@ -474,7 +577,8 @@ def _validate_inbound_twilio_request(request: Request, params: Dict[str, Any]) -
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Twilio signature")
 
 
-@router.api_route("/telephony/inbound", methods=["GET", "POST"])
+@router.post("/telephony/inbound")
+@router.get("/telephony/inbound", include_in_schema=False)
 async def telephony_inbound_call(
     request: Request,
     db: AsyncSession = Depends(get_db),
@@ -484,6 +588,7 @@ async def telephony_inbound_call(
     Requires X-Twilio-Signature in production, records CallLog + Notification for the owning user,
     and responds with multilingual <Say> + <Gather> TwiML.
     """
+    from backend.app.models.assistant import Conversation, ConversationMessage
     from backend.app.models.contact import Contact
     from backend.app.models.intelligence import InboundRoute
     from backend.app.schemas.contact import normalize_phone_number
@@ -539,23 +644,64 @@ async def telephony_inbound_call(
     )
     matched_contact = c_res.scalars().first()
 
+    lang = (route.language or "en").lower()
+    if lang == "hi":
+        base_greeting = route.greeting_hi
+    elif lang == "kn":
+        base_greeting = route.greeting_kn
+    else:
+        base_greeting = route.greeting_en
+
+    disclosure = VoiceOrchestratorService.build_ai_and_recording_disclosure(
+        language=lang,
+        include_ai_identity=bool(getattr(route, "ai_disclosure_enabled", True)),
+        include_recording_notice=bool(getattr(route, "enable_recording", False)),
+    )
+    greeting = f"{disclosure} {base_greeting}".strip() if (disclosure and "ai" not in base_greeting.lower()) else base_greeting
+
+    caller_label = matched_contact.name if matched_contact else normalized_from
     now = datetime.now(timezone.utc)
+
+    voice_conv = Conversation(
+        user_id=route.user_id,
+        title=f"Inbound Voice: {caller_label}"[:120],
+        language=lang,
+        channel="voice",
+    )
+    db.add(voice_conv)
+    await db.flush()
+    db.add(
+        ConversationMessage(
+            conversation_id=voice_conv.id,
+            user_id=route.user_id,
+            role="assistant",
+            content=greeting,
+            language=lang,
+            intent_name="INBOUND_GREETING",
+            action_status="COMPLETED",
+        )
+    )
+
     inbound_log = CallLog(
         user_id=route.user_id,
         contact_id=matched_contact.id if matched_contact else None,
-        language=route.language or "en",
+        language=lang,
+        direction="INBOUND",
         recipient_phone=normalized_from,
         telephony_provider="twilio_inbound",
         telephony_call_sid=call_sid,
         status=CallStatus.IN_PROGRESS,
+        call_outcome="IN_PROGRESS",
+        call_purpose="Inbound call assistance",
+        recording_disclosed=bool(getattr(route, "enable_recording", False)),
         duration_seconds=0.0,
-        summary=f"Inbound call from {matched_contact.name if matched_contact else normalized_from}",
+        transcript=f"AI: {greeting}",
+        summary=f"Inbound call from {caller_label}",
         started_at=now,
     )
     db.add(inbound_log)
     await db.flush()
 
-    caller_label = matched_contact.name if matched_contact else normalized_from
     await create_notification(
         db,
         user_id=route.user_id,
@@ -569,26 +715,308 @@ async def telephony_inbound_call(
     await db.commit()
     await db.refresh(inbound_log)
 
-    lang = (route.language or "en").lower()
-    lang_code, voice = TWILIO_LANG_VOICE_MAP.get(lang, ("en-IN", "Polly.Aditi"))
-    if lang == "hi":
-        greeting = route.greeting_hi
-    elif lang == "kn":
-        greeting = route.greeting_kn
-    else:
-        greeting = route.greeting_en
-
+    lang_code, voice = _resolve_twilio_voice(lang)
     base_url = TelephonyService.get_public_base_url()
     api_prefix = settings.API_V1_STR.rstrip("/")
-    gather_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather?call_log_id={inbound_log.id}"
+    answer_mode = (getattr(route, "answer_mode", None) or "AI_AFTER_RING").upper()
+    ring_timeout = max(5, min(60, int(getattr(route, "ring_timeout_seconds", 15) or 15)))
+    voicemail_enabled = bool(getattr(route, "voicemail_enabled", True))
+    voicemail_action = (
+        f"{base_url}{api_prefix}/webhooks/telephony/inbound/voicemail"
+        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}"
+    )
+
+    if answer_mode == "VOICEMAIL_ONLY" and voicemail_enabled:
+        vm_prompt = (
+            "कृपया बीप के बाद अपना संदेश बोलें, मैं इसे सुरक्षित सहेज लूँगा।"
+            if lang == "hi"
+            else "ದಯವಿಟ್ಟು ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಸಂದೇಶವನ್ನು ಹೇಳಿ, ನಾನು ಅದನ್ನು ತಕ್ಷಣ ಉಳಿಸುತ್ತೇನೆ."
+            if lang == "kn"
+            else f"{greeting} Please leave your voice message after the tone."
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_prompt)}</Say>'
+            f'<Record action="{xml_escape(voicemail_action)}" method="POST" maxLength="120" playBeep="true" />'
+            "<Hangup/></Response>"
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    if answer_mode == "AI_AFTER_RING" and route.handoff_phone_number:
+        dial_result_url = (
+            f"{base_url}{api_prefix}/webhooks/telephony/inbound/dial-result"
+            f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}"
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            f'<Dial timeout="{ring_timeout}" action="{xml_escape(dial_result_url)}" method="POST">'
+            f"{xml_escape(route.handoff_phone_number)}"
+            "</Dial></Response>"
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    gather_action = (
+        f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather"
+        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}&turn=1"
+    )
+    if voicemail_enabled:
+        vm_fallback_prompt = (
+            "यदि आप वॉइसमेल छोड़ना चाहते हैं, तो कृपया बीप के बाद अपना संदेश बोलें।"
+            if lang == "hi"
+            else "ನೀವು ಧ್ವನಿ ಸಂದೇಶ ಬಿಡಲು ಬಯಸಿದರೆ, ಬೀಪ್ ನಂತರ ಮಾತನಾಡಿ."
+            if lang == "kn"
+            else "Please leave a voice message after the beep and I will save it for them."
+        )
+        no_speech_block = (
+            f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_fallback_prompt)}</Say>'
+            f'<Record action="{xml_escape(voicemail_action)}" method="POST" maxLength="120" playBeep="true" />'
+            "<Hangup/>"
+        )
+    else:
+        no_speech_block = (
+            f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">No input received. Goodbye.</Say>'
+            "<Hangup/>"
+        )
+
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
         f'<Gather input="speech dtmf" language="{xml_escape(lang_code)}" action="{xml_escape(gather_action)}" method="POST" timeout="6">'
         f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(greeting)}</Say>'
         "</Gather>"
-        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">No input received. Goodbye.</Say>'
-        "</Response>"
+        f"{no_speech_block}</Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+@router.post("/telephony/inbound/dial-result")
+async def telephony_inbound_dial_result(
+    request: Request,
+    call_log_id: int = Query(...),
+    conversation_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Triggered after ringing the owner's phone on an incoming call.
+    If the owner did not pick up (no-answer / busy / timeout), CallMate AI automatically
+    answers the call, talks warmly with the caller, and captures voicemail if needed.
+    """
+    import uuid as _uuid
+    from backend.app.models.assistant import ConversationMessage, UserPreference
+    from backend.app.services.notification_service import create_notification
+
+    try:
+        params = dict(await request.form())
+    except Exception:
+        params = {}
+    _validate_inbound_twilio_request(request, params)
+
+    dial_status = str(params.get("DialCallStatus") or "no-answer").strip().lower()
+    dial_duration = float(params.get("DialCallDuration") or 0.0)
+
+    res = await db.execute(
+        select(CallLog).options(selectinload(CallLog.contact)).where(CallLog.id == call_log_id)
+    )
+    call_log = res.scalars().first()
+    if not call_log:
+        return _twiml_say_response("This call session could not be located. Goodbye.")
+
+    caller_label = call_log.contact.name if call_log.contact else call_log.recipient_phone
+
+    if dial_status == "completed":
+        call_log.status = CallStatus.COMPLETED
+        call_log.call_outcome = "OWNER_ANSWERED"
+        call_log.duration_seconds = max(call_log.duration_seconds or 0.0, dial_duration)
+        call_log.ended_at = datetime.now(timezone.utc)
+        call_log.summary = f"Incoming call from {caller_label} answered directly by you ({int(call_log.duration_seconds)}s)."
+        await db.commit()
+        return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>', media_type="application/xml")
+
+    # Owner did not answer / line busy -> AI picks up automatically!
+    pref = (
+        await db.execute(select(UserPreference).where(UserPreference.user_id == call_log.user_id))
+    ).scalars().first()
+    assistant_name = pref.assistant_name if pref else "CallMate"
+    lang = (call_log.language or (pref.preferred_language if pref else "en") or "en").lower()
+
+    if lang == "hi":
+        ai_pickup_greeting = (
+            f"नमस्ते! वे अभी आपका कॉल नहीं उठा पा रहे हैं, इसलिए मैं {assistant_name}, उनका एआई सहायक बात कर रहा हूँ। "
+            "आप मुझसे बात कर सकते हैं या बीप के बाद अपना वॉइस संदेश छोड़ सकते हैं।"
+        )
+        vm_prompt = "यदि आप चाहें, तो कृपया बीप के बाद अपना वॉइस संदेश छोड़ें।"
+    elif lang == "kn":
+        ai_pickup_greeting = (
+            f"ನಮಸ್ಕಾರ! ಅವರು ಈಗ ಕರೆ ಸ್ವೀಕರಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ನಾನು {assistant_name}, ಅವರ ಎಐ ಸಹಾಯಕ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. "
+            "ನೀವು ನನ್ನೊಂದಿಗೆ ಮಾತನಾಡಬಹುದು ಅಥವಾ ಬೀಪ್ ನಂತರ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಬಿಡಬಹುದು."
+        )
+        vm_prompt = "ದಯವಿಟ್ಟು ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ತಿಳಿಸಿ."
+    else:
+        ai_pickup_greeting = (
+            f"Hi! They couldn't pick up right now, so I'm {assistant_name}, their AI assistant. "
+            "Feel free to talk with me naturally, or stay on the line to leave a voice message."
+        )
+        vm_prompt = "Please go ahead and leave your voice message after the tone, and I will save it right away."
+
+    call_log.call_outcome = "AI_AUTO_ANSWERED"
+    call_log.summary = f"Unanswered incoming call from {caller_label} automatically answered by {assistant_name} AI."
+    call_log.transcript = ((call_log.transcript or "").strip() + f"\nAI (Auto-Pickup): {ai_pickup_greeting}").strip()
+
+    if conversation_id:
+        try:
+            conv_uuid = _uuid.UUID(conversation_id)
+            db.add(
+                ConversationMessage(
+                    conversation_id=conv_uuid,
+                    user_id=call_log.user_id,
+                    role="assistant",
+                    content=ai_pickup_greeting,
+                    language=lang,
+                    intent_name="INBOUND_AI_AUTO_PICKUP",
+                    action_status="COMPLETED",
+                )
+            )
+        except ValueError:
+            pass
+
+    await create_notification(
+        db,
+        user_id=call_log.user_id,
+        notif_type="INBOUND_AI_PICKUP",
+        title=f"AI answered missed call from {caller_label}",
+        message=f"Call went unanswered ({dial_status}); {assistant_name} AI picked up to assist the caller.",
+        reference_type="CALL_LOG",
+        reference_id=str(call_log.id),
+        commit=False,
+    )
+    await db.commit()
+
+    lang_code, voice = _resolve_twilio_voice(lang, pref.preferred_voice if pref else "alloy")
+    base_url = TelephonyService.get_public_base_url()
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    conv_q = f"&conversation_id={conversation_id}" if conversation_id else ""
+    gather_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather?call_log_id={call_log.id}{conv_q}&turn=1"
+    voicemail_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/voicemail?call_log_id={call_log.id}{conv_q}"
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        f'<Gather input="speech dtmf" language="{xml_escape(lang_code)}" action="{xml_escape(gather_action)}" method="POST" timeout="6">'
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_pickup_greeting)}</Say>'
+        "</Gather>"
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_prompt)}</Say>'
+        f'<Record action="{xml_escape(voicemail_action)}" method="POST" maxLength="120" playBeep="true" />'
+        "<Hangup/></Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+@router.post("/telephony/inbound/voicemail")
+async def telephony_inbound_voicemail(
+    request: Request,
+    call_log_id: int = Query(...),
+    conversation_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stores an inbound caller voicemail recording, transcript note, and summary for the user."""
+    import uuid as _uuid
+    from backend.app.models.assistant import ConversationMessage
+    from backend.app.services.notification_service import create_notification
+    from backend.app.services.summary_service import generate_and_save_call_summary
+
+    try:
+        params = dict(await request.form())
+    except Exception:
+        params = {}
+    _validate_inbound_twilio_request(request, params)
+
+    raw_recording_url = str(params.get("RecordingUrl") or "").strip() or None
+    recording_url = None
+    if raw_recording_url:
+        lower_rec = raw_recording_url.lower()
+        if lower_rec.startswith("https://") or raw_recording_url.startswith("/api/v1/"):
+            recording_url = raw_recording_url
+        elif settings.APP_ENV.lower() != "production" and lower_rec.startswith("http://"):
+            recording_url = raw_recording_url
+    recording_sid = str(params.get("RecordingSid") or "").strip() or None
+    try:
+        rec_duration = float(params.get("RecordingDuration") or 0.0)
+    except (TypeError, ValueError):
+        rec_duration = 0.0
+    vm_text = str(params.get("TranscriptionText") or "").strip()
+
+    res = await db.execute(
+        select(CallLog).options(selectinload(CallLog.contact)).where(CallLog.id == call_log_id)
+    )
+    call_log = res.scalars().first()
+    if not call_log:
+        return _twiml_say_response("Your voicemail could not be saved. Goodbye.")
+
+    caller_label = call_log.contact.name if call_log.contact else call_log.recipient_phone
+    lang = (call_log.language or "en").lower()
+
+    if recording_url and not recording_url.endswith((".mp3", ".wav")):
+        recording_url = f"{recording_url}.mp3"
+
+    call_log.voicemail_url = recording_url
+    call_log.voicemail_duration_seconds = rec_duration
+    call_log.voicemail_saved = True
+    call_log.recording_disclosed = True
+    call_log.status = CallStatus.COMPLETED
+    call_log.call_outcome = "VOICEMAIL"
+    call_log.duration_seconds = max(call_log.duration_seconds or 0.0, rec_duration)
+    call_log.ended_at = datetime.now(timezone.utc)
+
+    vm_note = vm_text or f"Voicemail audio recorded ({int(rec_duration)}s)" + (f" [SID: {recording_sid}]" if recording_sid else "")
+    call_log.transcript = ((call_log.transcript or "").strip() + f"\nCaller Voicemail: {vm_note}").strip()
+    call_log.summary = f"Voicemail from {caller_label}: {vm_note[:180]}"
+
+    if conversation_id:
+        try:
+            conv_uuid = _uuid.UUID(conversation_id)
+            db.add(
+                ConversationMessage(
+                    conversation_id=conv_uuid,
+                    user_id=call_log.user_id,
+                    role="user",
+                    content=f"[Voicemail] {vm_note}",
+                    language=lang,
+                    intent_name="INBOUND_VOICEMAIL",
+                    action_status="COMPLETED",
+                )
+            )
+        except ValueError:
+            pass
+
+    await create_notification(
+        db,
+        user_id=call_log.user_id,
+        notif_type="VOICEMAIL",
+        title=f"New voicemail from {caller_label}",
+        message=vm_note[:300],
+        reference_type="CALL_LOG",
+        reference_id=str(call_log.id),
+        commit=False,
+    )
+    await db.commit()
+
+    try:
+        await generate_and_save_call_summary(db, user_id=call_log.user_id, call_log_id=call_log.id)
+    except Exception as exc:
+        logger.debug("Voicemail CallSummary note: %s", exc)
+
+    lang_code, voice = _resolve_twilio_voice(lang)
+    thanks = (
+        "धन्यवाद, आपका वॉइसमेल सुरक्षित कर लिया गया है। नमस्ते।"
+        if lang == "hi"
+        else "ಧನ್ಯವಾದಗಳು, ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ಉಳಿಸಲಾಗಿದೆ. ಶುಭ ದಿನ."
+        if lang == "kn"
+        else "Thank you, your voice message has been saved for them. Goodbye."
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(thanks)}</Say><Hangup/></Response>'
     )
     return Response(content=xml, media_type="application/xml")
 
@@ -597,10 +1025,18 @@ async def telephony_inbound_call(
 async def telephony_inbound_gather(
     request: Request,
     call_log_id: int = Query(...),
+    conversation_id: Optional[str] = Query(default=None),
+    turn: int = Query(default=1),
     db: AsyncSession = Depends(get_db),
 ):
-    """Captures caller speech or DTMF response on an inbound call cleanly into CallLog."""
+    """Handles multi-turn natural AI voice conversation on an inbound Twilio call."""
+    import uuid as _uuid
+    from backend.app.models.assistant import Conversation, ConversationMessage, UserPreference
+    from backend.app.services.ai_service import AIService
+    from backend.app.services.memory_service import list_user_memories
     from backend.app.services.notification_service import create_notification
+    from backend.app.services.speech_service import SpeechService
+    from backend.app.services.summary_service import generate_and_save_call_summary
 
     try:
         params = dict(await request.form())
@@ -610,31 +1046,360 @@ async def telephony_inbound_gather(
 
     speech_result = str(params.get("SpeechResult") or "").strip()
     digits = str(params.get("Digits") or "").strip()
-    captured = speech_result or (f"Caller pressed digit: {digits}" if digits else "Caller hung up without message.")
+    captured = speech_result or (f"Caller pressed digit: {digits}" if digits else "")
 
-    res = await db.execute(select(CallLog).where(CallLog.id == call_log_id))
+    res = await db.execute(
+        select(CallLog).options(selectinload(CallLog.contact)).where(CallLog.id == call_log_id)
+    )
     call_log = res.scalars().first()
-    if call_log:
-        call_log.transcript = captured
-        call_log.status = CallStatus.COMPLETED
-        call_log.ended_at = datetime.now(timezone.utc)
-        call_log.summary = f"Inbound voicemail/input: {captured[:200]}"
+    if not call_log:
+        return _twiml_say_response("Call session could not be located. Goodbye.")
+
+    effective_lang = (
+        SpeechService.detect_language(speech_result, fallback=call_log.language or "en")
+        if speech_result
+        else (call_log.language or "en")
+    )
+    pref = (
+        await db.execute(select(UserPreference).where(UserPreference.user_id == call_log.user_id))
+    ).scalars().first()
+    assistant_name = pref.assistant_name if pref else "CallMate"
+    tone = pref.communication_style if pref else "polite"
+    caller_name = call_log.contact.name if call_log.contact else ""
+
+    memories = await list_user_memories(db, call_log.user_id, active_only=True)
+    mem_notes = [f"{m.memory_key}: {m.content}" for m in memories[:5]]
+
+    conv_uuid: Optional[_uuid.UUID] = None
+    history_turns = []
+    if conversation_id:
+        try:
+            conv_uuid = _uuid.UUID(conversation_id)
+            c_res = await db.execute(
+                select(Conversation)
+                .options(selectinload(Conversation.messages))
+                .where(Conversation.id == conv_uuid, Conversation.user_id == call_log.user_id)
+            )
+            conv_obj = c_res.scalars().first()
+            if conv_obj:
+                history_turns = [{"role": m.role, "content": m.content} for m in conv_obj.messages]
+            else:
+                conv_uuid = None
+        except ValueError:
+            conv_uuid = None
+
+    lower_captured = captured.lower()
+    wants_voicemail = (
+        digits == "2"
+        or any(
+            phrase in lower_captured
+            for phrase in ("voicemail", "voice mail", "leave a message", "leave a voice message", "record message", "record a message")
+        )
+    )
+    if wants_voicemail:
+        base_url = TelephonyService.get_public_base_url()
+        api_prefix = settings.API_V1_STR.rstrip("/")
+        conv_q = f"&conversation_id={conv_uuid}" if conv_uuid else ""
+        voicemail_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/voicemail?call_log_id={call_log.id}{conv_q}"
+        lang_code, voice = _resolve_twilio_voice(effective_lang, pref.preferred_voice if pref else "alloy")
+        vm_say = (
+            "जी बिल्कुल, बीप के बाद अपना वॉइस संदेश रिकॉर्ड करें।"
+            if effective_lang == "hi"
+            else "ಖಂಡಿತ, ಬೀಪ್ ನಂತರ ನಿಮ್ಮ ಧ್ವನಿ ಸಂದೇಶವನ್ನು ರೆಕಾರ್ಡ್ ಮಾಡಿ."
+            if effective_lang == "kn"
+            else "Of course! Please speak your voice message after the beep, and I will save it right away."
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(vm_say)}</Say>'
+            f'<Record action="{xml_escape(voicemail_action)}" method="POST" maxLength="120" playBeep="true" />'
+            "<Hangup/></Response>"
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    if digits in ("9", "#"):
+        ai_res = await VoiceOrchestratorService.generate_turn_response(
+            caller_utterance="goodbye",
+            digits=digits,
+            direction="INBOUND",
+            call_ref=str(call_log.id),
+            language=effective_lang,
+            assistant_name=assistant_name,
+            caller_name=caller_name,
+            tone=tone,
+            turn_number=99,
+        )
+    else:
+        ai_res = await VoiceOrchestratorService.generate_turn_response(
+            caller_utterance=captured,
+            digits=digits,
+            direction="INBOUND",
+            call_ref=str(call_log.id),
+            language=effective_lang,
+            assistant_name=assistant_name,
+            caller_name=caller_name,
+            tone=tone,
+            history_turns=history_turns,
+            approved_memories=mem_notes,
+            call_purpose=call_log.call_purpose,
+            turn_number=turn,
+            max_turns=4,
+        )
+
+    handoff_requested = bool(ai_res.get("handoff_requested"))
+    handoff_number = None
+    if handoff_requested:
+        from backend.app.models.intelligence import InboundRoute
+
+        inb_route = (
+            await db.execute(
+                select(InboundRoute)
+                .where(InboundRoute.user_id == call_log.user_id, InboundRoute.is_active.is_(True))
+                .order_by(InboundRoute.created_at.desc())
+            )
+        ).scalars().first()
+        handoff_number = inb_route.handoff_phone_number if inb_route and inb_route.handoff_phone_number else None
+        ai_reply = VoiceOrchestratorService.build_handoff_message(
+            language=effective_lang,
+            has_forwarding_number=bool(handoff_number),
+        )
+        should_end = not bool(handoff_number)
+    else:
+        ai_reply = ai_res["reply"]
+        should_end = bool(ai_res["should_end"]) or not captured
+
+    if conv_uuid is not None:
+        if captured:
+            db.add(
+                ConversationMessage(
+                    conversation_id=conv_uuid,
+                    user_id=call_log.user_id,
+                    role="user",
+                    content=captured,
+                    language=effective_lang,
+                    intent_name="VOICE_TURN",
+                    action_status="COMPLETED",
+                )
+            )
+        db.add(
+            ConversationMessage(
+                conversation_id=conv_uuid,
+                user_id=call_log.user_id,
+                role="assistant",
+                content=ai_reply,
+                language=effective_lang,
+                intent_name="HUMAN_HANDOFF" if handoff_requested else "VOICE_REPLY",
+                action_status="COMPLETED",
+            )
+        )
+
+    existing_transcript = (call_log.transcript or "").strip()
+    new_lines = []
+    if captured:
+        new_lines.append(f"Caller: {captured}")
+    new_lines.append(f"AI: {ai_reply}")
+    call_log.transcript = (existing_transcript + "\n" + "\n".join(new_lines)).strip()
+    call_log.language = effective_lang
+    call_log.status = CallStatus.COMPLETED
+    call_log.call_outcome = "HANDOFF" if handoff_requested else "COMPLETED"
+    call_log.ai_provider_used = ai_res.get("ai_provider")
+    call_log.ended_at = datetime.now(timezone.utc)
+    if call_log.started_at:
+        st = call_log.started_at.replace(tzinfo=timezone.utc) if call_log.started_at.tzinfo is None else call_log.started_at
+        call_log.duration_seconds = round(max(1.0, (call_log.ended_at - st).total_seconds()), 1)
+    call_log.summary = (
+        f"Inbound call handoff requested ({handoff_number or 'callback logged'})."
+        if handoff_requested
+        else f"Inbound conversation ({turn} turn(s)): {(captured or ai_reply)[:180]}"
+    )
+
+    await create_notification(
+        db,
+        user_id=call_log.user_id,
+        notif_type="HUMAN_HANDOFF" if handoff_requested else "INBOUND_CALL",
+        title="Human handoff requested on inbound call" if handoff_requested else "Inbound caller message recorded",
+        message=(captured or ai_reply)[:300],
+        reference_type="CALL_LOG",
+        reference_id=str(call_log.id),
+        commit=False,
+    )
+    await db.commit()
+
+    try:
+        await generate_and_save_call_summary(db, user_id=call_log.user_id, call_log_id=call_log.id)
+    except Exception as exc:
+        logger.debug("Inbound CallSummary note: %s", exc)
+
+    lang_code, voice = _resolve_twilio_voice(effective_lang, pref.preferred_voice if pref else "alloy")
+    if handoff_requested and handoff_number:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_reply)}</Say>'
+            f'<Dial>{xml_escape(handoff_number)}</Dial></Response>'
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    if should_end:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_reply)}</Say><Hangup/></Response>'
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    base_url = TelephonyService.get_public_base_url()
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    conv_q = f"&conversation_id={conv_uuid}" if conv_uuid else ""
+    next_action = f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather?call_log_id={call_log.id}{conv_q}&turn={turn + 1}"
+    closing = (
+        "धन्यवाद, नमस्ते।" if effective_lang == "hi" else "ಧನ್ಯವಾದಗಳು, ಶುಭ ದಿನ." if effective_lang == "kn" else "Thank you for calling. Goodbye."
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Response>"
+        f'<Gather input="speech dtmf" language="{xml_escape(lang_code)}" action="{xml_escape(next_action)}" method="POST" timeout="6">'
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_reply)}</Say>'
+        "</Gather>"
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(closing)}</Say>'
+        "<Hangup/></Response>"
+    )
+    return Response(content=xml, media_type="application/xml")
+
+
+@router.post("/telephony/outbound/gather")
+async def telephony_outbound_gather(
+    request: Request,
+    schedule_id: int = Query(...),
+    turn: int = Query(default=1),
+    db: AsyncSession = Depends(get_db),
+):
+    """Captures spoken responses during an outbound Twilio AI call with full turn-history & orchestrator failover."""
+    from backend.app.models.assistant import UserPreference
+    from backend.app.services.memory_service import list_user_memories
+    from backend.app.services.notification_service import create_notification
+    from backend.app.services.speech_service import SpeechService
+    from backend.app.services.summary_service import generate_and_save_call_summary
+
+    try:
+        params = dict(await request.form())
+    except Exception:
+        params = {}
+    _validate_inbound_twilio_request(request, params)
+
+    speech_result = str(params.get("SpeechResult") or "").strip()
+    digits = str(params.get("Digits") or "").strip()
+    captured = speech_result or (f"Pressed digit: {digits}" if digits else "")
+
+    sched = (
+        await db.execute(
+            select(CallSchedule)
+            .options(selectinload(CallSchedule.contact), selectinload(CallSchedule.call_log), selectinload(CallSchedule.message))
+            .where(CallSchedule.id == schedule_id)
+        )
+    ).scalars().first()
+    if not sched:
+        return _twiml_say_response("Thank you. Goodbye.")
+
+    effective_lang = (
+        SpeechService.detect_language(speech_result, fallback=sched.language or "en")
+        if speech_result
+        else (sched.language or "en")
+    )
+    pref = (
+        await db.execute(select(UserPreference).where(UserPreference.user_id == sched.user_id))
+    ).scalars().first()
+
+    call_log = sched.call_log
+    if not call_log:
+        call_log = CallLog(
+            user_id=sched.user_id,
+            schedule_id=sched.id,
+            contact_id=sched.contact_id,
+            message_id=sched.message_id,
+            audio_asset_id=sched.audio_asset_id,
+            language=effective_lang,
+            direction="OUTBOUND",
+            recipient_phone=sched.contact.phone if sched.contact else "Unknown",
+            telephony_provider="twilio",
+            telephony_call_sid=sched.telephony_session_id,
+            status=CallStatus.IN_PROGRESS,
+            call_outcome="IN_PROGRESS",
+            call_purpose=sched.call_purpose,
+            recording_disclosed=bool(settings.AI_RECORDING_DISCLOSURE_ENABLED),
+            transcript=(f"AI: {sched.message.content}" if sched.message and sched.message.content else None),
+            started_at=datetime.now(timezone.utc),
+            duration_seconds=0.0,
+        )
+        db.add(call_log)
+        await db.flush()
+
+    history_turns = VoiceOrchestratorService.transcript_to_history_turns(call_log.transcript)
+    memories = await list_user_memories(db, sched.user_id, active_only=True)
+    mem_notes = [f"{m.memory_key}: {m.content}" for m in memories[:5]]
+
+    ai_res = await VoiceOrchestratorService.generate_turn_response(
+        caller_utterance=captured,
+        digits=digits,
+        direction="OUTBOUND",
+        call_ref=str(sched.id),
+        language=effective_lang,
+        assistant_name=pref.assistant_name if pref else "CallMate",
+        caller_name=sched.contact.name if sched.contact else "",
+        tone=pref.communication_style if pref else "polite",
+        history_turns=history_turns,
+        approved_memories=mem_notes,
+        call_purpose=sched.call_purpose,
+        ai_instructions=sched.ai_instructions,
+        turn_number=turn,
+        max_turns=3,
+    )
+    ai_reply = (
+        VoiceOrchestratorService.build_handoff_message(effective_lang, has_forwarding_number=False)
+        if ai_res.get("handoff_requested")
+        else ai_res["reply"]
+    )
+    should_end = bool(ai_res["should_end"]) or bool(ai_res.get("handoff_requested")) or not captured
+
+    if captured:
+        call_log.transcript = ((call_log.transcript or "") + f"\nRecipient: {captured}\nAI: {ai_reply}").strip()
+        call_log.ai_provider_used = ai_res.get("ai_provider")
+        call_log.call_purpose = sched.call_purpose
+        call_log.summary = f"Outbound response recorded: {captured[:180]}"
         await create_notification(
             db,
-            user_id=call_log.user_id,
-            notif_type="INBOUND_CALL",
-            title="Inbound caller message recorded",
-            message=captured[:300],
+            user_id=sched.user_id,
+            notif_type="OUTBOUND_CALL_REPLY",
+            title=f"Reply on call to {sched.contact.name if sched.contact else 'Contact'}",
+            message=captured[:260],
             reference_type="CALL_LOG",
             reference_id=str(call_log.id),
             commit=False,
         )
         await db.commit()
 
+        if should_end:
+            try:
+                await generate_and_save_call_summary(db, user_id=sched.user_id, call_log_id=call_log.id)
+            except Exception as exc:
+                logger.debug("Outbound CallSummary note: %s", exc)
+
+    lang_code, voice = _resolve_twilio_voice(effective_lang, sched.voice_identifier or "alloy")
+    if should_end:
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<Response><Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_reply)}</Say><Hangup/></Response>'
+        )
+        return Response(content=xml, media_type="application/xml")
+
+    base_url = TelephonyService.get_public_base_url()
+    api_prefix = settings.API_V1_STR.rstrip("/")
+    next_action = f"{base_url}{api_prefix}/webhooks/telephony/outbound/gather?schedule_id={sched.id}&turn={turn + 1}"
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        '<Response><Say language="en-IN" voice="Polly.Aditi">'
-        "Thank you. Your message has been recorded for the assistant owner. Goodbye."
-        "</Say><Hangup/></Response>"
+        "<Response>"
+        f'<Gather input="speech dtmf" language="{xml_escape(lang_code)}" action="{xml_escape(next_action)}" method="POST" timeout="5">'
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(ai_reply)}</Say>'
+        "</Gather>"
+        f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">Thank you. Goodbye.</Say>'
+        "<Hangup/></Response>"
     )
     return Response(content=xml, media_type="application/xml")

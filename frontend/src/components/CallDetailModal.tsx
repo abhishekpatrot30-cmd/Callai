@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import Link from "next/link";
 import {
   X,
   Phone,
@@ -182,6 +183,26 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
       }
     }
 
+    if (detail?.voicemail_url && String(detail.voicemail_url).startsWith("http")) {
+      try {
+        const audio = new Audio(detail.voicemail_url);
+        audioRef.current = audio;
+        setIsPlaying(true);
+        setPlayProgress(5);
+        audio.ontimeupdate = () => {
+          if (audio.duration > 0) {
+            setPlayProgress(Math.min(100, (audio.currentTime / audio.duration) * 100));
+          }
+        };
+        audio.onended = () => stopAudio();
+        audio.onerror = () => stopAudio();
+        await audio.play();
+        return;
+      } catch {
+        stopAudio();
+      }
+    }
+
     const textToSpeak =
       detail?.transcript ||
       detail?.message?.content ||
@@ -221,7 +242,10 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
 
       window.speechSynthesis.speak(utterance);
     } else {
-      alert("Speech synthesis is not supported on this browser.");
+      setRetryFeedback({
+        type: "error",
+        text: "Speech playback is not supported in this browser.",
+      });
     }
   };
 
@@ -594,6 +618,19 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
                 <RotateCcw className={`w-3.5 h-3.5 ${retrying ? "animate-spin" : ""}`} />
                 {retrying ? "Requeuing Call..." : "Retry Failed Call"}
               </button>
+            )}
+            {detail && (
+              <Link
+                href={detail.contact_id ? `/automations/create?contactId=${detail.contact_id}` : "/automations/create"}
+                onClick={() => {
+                  stopAudio();
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-brand-700 dark:text-brand-300 bg-brand-50 dark:bg-brand-950/50 border border-brand-200 dark:border-brand-800 hover:bg-brand-100 transition-all"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                Schedule Follow-Up
+              </Link>
             )}
           </div>
 

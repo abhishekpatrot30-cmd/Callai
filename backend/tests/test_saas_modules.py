@@ -105,15 +105,15 @@ async def test_subscriptions_usage_entitlements_and_admin_monitoring(
     assert usage.json()["ai_tokens_used"] > 0
     assert usage.json()["tts_chars_used"] >= 20
 
-    # Admin monitoring rejects standard user (403) and succeeds for Admin
-    assert (await client.get("/api/v1/admin/monitoring", headers=headers_u)).status_code == 403
+    # Admin monitoring & plan override endpoints are disabled in private mode
+    assert (await client.get("/api/v1/admin/monitoring", headers=headers_u)).status_code == 404
 
     admin_email = f"mon.adm.{uuid.uuid4().hex[:6]}@example.com"
     db_session.add(
         User(
             email=admin_email,
             hashed_password=get_password_hash("AdminPass123!"),
-            full_name="Monitoring Admin",
+            full_name="Monitoring Account",
             role=UserRole.ADMIN,
             status=UserStatus.ACTIVE,
             is_verified=True,
@@ -123,19 +123,23 @@ async def test_subscriptions_usage_entitlements_and_admin_monitoring(
     adm_login = await client.post("/api/v1/auth/login", json={"email": admin_email, "password": "AdminPass123!"})
     headers_adm = {"Authorization": f"Bearer {adm_login.json()['access_token']}"}
 
-    mon = await client.get("/api/v1/admin/monitoring", headers=headers_adm)
-    assert mon.status_code == 200
-    m_data = mon.json()
-    assert m_data["active_users"] >= 2
-    assert "free" in m_data["subscriptions_by_plan"]
+    assert (await client.get("/api/v1/admin/monitoring", headers=headers_adm)).status_code == 404
+    assert (
+        await client.put(
+            "/api/v1/subscriptions/plans/free",
+            headers=headers_adm,
+            json={"monthly_tts_chars_limit": 100},
+        )
+    ).status_code == 403
 
-    # Admin tightens free tts limit -> verifies real backend 402 quota enforcement!
-    upd_plan = await client.put(
-        "/api/v1/subscriptions/plans/free",
-        headers=headers_adm,
-        json={"monthly_tts_chars_limit": 100},
-    )
-    assert upd_plan.status_code == 200
+    # Tightening free TTS limit in DB still enforces 402 quota cleanly
+    from sqlalchemy import select
+    from backend.app.models.saas import SubscriptionPlan
+
+    free_plan = (await db_session.execute(select(SubscriptionPlan).where(SubscriptionPlan.code == "free"))).scalar_one()
+    orig_limit = free_plan.monthly_tts_chars_limit
+    free_plan.monthly_tts_chars_limit = 100.0
+    await db_session.commit()
 
     blocked_tts = await client.post(
         "/api/v1/audio/synthesize",
@@ -149,9 +153,5 @@ async def test_subscriptions_usage_entitlements_and_admin_monitoring(
     )
     assert blocked_tts.status_code == 402
 
-    # Restore free TTS limit so no other test hits quota
-    await client.put(
-        "/api/v1/subscriptions/plans/free",
-        headers=headers_adm,
-        json={"monthly_tts_chars_limit": 50000},
-    )
+    free_plan.monthly_tts_chars_limit = orig_limit
+    await db_session.commit()

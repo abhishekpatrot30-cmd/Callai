@@ -6,7 +6,7 @@ import type { AutomationFrequency } from "@/types/automation";
 import { zonedDateTimeToUtcIso } from "@/lib/timezone";
 
 const COMMON_TIMEZONES = [
-  { value: "Asia/Kolkata", label: "Asia/Kolkata (IST, UTC+05:30)" },
+  { value: "Asia/Kolkata", label: "Asia/Kolkata — India Standard Time (IST, UTC+05:30)" },
   { value: "Asia/Dubai", label: "Asia/Dubai (GST, UTC+04:00)" },
   { value: "Asia/Singapore", label: "Asia/Singapore (SGT, UTC+08:00)" },
   { value: "Europe/London", label: "Europe/London (GMT/BST)" },
@@ -89,7 +89,7 @@ export default function AutomationScheduleForm({
         </h3>
         <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
           <Globe className="w-3 h-3" />
-          <span>{timezone}</span>
+          <span>{timezone === "Asia/Kolkata" ? "Asia/Kolkata (IST)" : timezone}</span>
         </span>
       </div>
 

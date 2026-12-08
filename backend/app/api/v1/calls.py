@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query, Response, UploadFile, File, Form
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
@@ -34,6 +34,10 @@ from backend.app.schemas.call import (
 from backend.app.services.telephony_service import TelephonyService
 from backend.app.services.audit_service import AuditService
 from backend.app.services.ai_service import AIService
+from backend.app.services.consent_service import (
+    build_explicit_consent_record,
+    ensure_outbound_consent_not_revoked,
+)
 
 router = APIRouter()
 
@@ -64,27 +68,12 @@ async def _ensure_outbound_consent_not_revoked(
     contact_id: Optional[int],
     phone_number: str,
 ) -> None:
-    filters = [
-        ConsentRecord.user_id == user_id,
-        ConsentRecord.consent_type == "OUTBOUND_AI_CALL",
-    ]
-    if contact_id:
-        filters.append(or_(ConsentRecord.contact_id == contact_id, ConsentRecord.phone_number == phone_number))
-    else:
-        filters.append(ConsentRecord.phone_number == phone_number)
-
-    res = await db.execute(
-        select(ConsentRecord)
-        .where(*filters)
-        .order_by(ConsentRecord.id.desc())
-        .limit(1)
+    await ensure_outbound_consent_not_revoked(
+        db=db,
+        user_id=user_id,
+        contact_id=contact_id,
+        phone_number=phone_number,
     )
-    latest = res.scalars().first()
-    if latest and (latest.status or "").upper() == "REVOKED":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Outbound AI call consent has been revoked for this contact. Grant consent again before calling.",
-        )
 
 @router.get("/metrics", response_model=CallMetricsResponse)
 async def get_user_call_metrics(
@@ -203,20 +192,21 @@ async def create_call_schedule(
         timezone=schedule_in.timezone or current_user.timezone or "Asia/Kolkata",
         language=schedule_in.language,
         voice_identifier=schedule_in.voice_identifier,
+        call_purpose=(schedule_in.call_purpose or "").strip() or None,
+        ai_instructions=(schedule_in.ai_instructions or "").strip() or None,
         status=CallStatus.SCHEDULED
     )
     db.add(schedule)
 
-    # Regulatory compliance: store consent audit record
-    consent_entry = ConsentRecord(
+    # Regulatory compliance: store explicit consent audit record
+    consent_channel = schedule_in.consent_channel or ("EXPLICIT_UI_CONSENT" if schedule_in.consent_confirmed else "WEB_PORTAL")
+    consent_entry = build_explicit_consent_record(
         user_id=current_user.id,
         contact_id=contact.id,
         phone_number=contact.phone,
-        consent_type="OUTBOUND_AI_CALL",
-        status="GRANTED",
-        consent_channel="WEB_PORTAL",
+        consent_channel=consent_channel,
         ip_address=request.client.host if request.client else None,
-        proof_notes=f"User initiated outbound automated call scheduling to contact {contact.name}"
+        proof_notes=f"User authorized outbound scheduled call to contact {contact.name} (explicit={schedule_in.consent_confirmed})",
     )
     db.add(consent_entry)
 
@@ -280,6 +270,9 @@ async def dial_call_now(
     now = datetime.now(timezone.utc)
     configured_provider = (settings.TELEPHONY_PROVIDER or "mock").strip().lower()
 
+    clean_purpose = (dial_in.call_purpose or "").strip() or None
+    clean_instructions = (dial_in.ai_instructions or "").strip() or None
+
     schedule = CallSchedule(
         user_id=current_user.id,
         contact_id=contact.id,
@@ -289,20 +282,21 @@ async def dial_call_now(
         timezone=dial_in.timezone or current_user.timezone or "Asia/Kolkata",
         language=dial_in.language,
         voice_identifier=dial_in.voice_identifier,
+        call_purpose=clean_purpose,
+        ai_instructions=clean_instructions,
         status=CallStatus.INITIATING,
         attempts_count=1,
     )
     db.add(schedule)
+    consent_channel = dial_in.consent_channel or ("EXPLICIT_UI_CONSENT" if dial_in.consent_confirmed else "WEB_PORTAL")
     db.add(
-        ConsentRecord(
+        build_explicit_consent_record(
             user_id=current_user.id,
             contact_id=contact.id,
             phone_number=contact.phone,
-            consent_type="OUTBOUND_AI_CALL",
-            status="GRANTED",
-            consent_channel="WEB_PORTAL",
+            consent_channel=consent_channel,
             ip_address=request.client.host if request.client else None,
-            proof_notes=f"User initiated immediate outbound call to contact {contact.name}",
+            proof_notes=f"User authorized immediate outbound call to contact {contact.name} (explicit={dial_in.consent_confirmed})",
         )
     )
     await db.commit()
@@ -321,7 +315,11 @@ async def dial_call_now(
     message_content = (
         msg.content
         if msg and msg.content
-        else DEFAULT_GREETINGS.get(dial_in.language.lower(), DEFAULT_GREETINGS["en"])
+        else (
+            f"Hello {contact.name}, I am calling from CallMate AI regarding {clean_purpose}."
+            if clean_purpose
+            else DEFAULT_GREETINGS.get(dial_in.language.lower(), DEFAULT_GREETINGS["en"])
+        )
     )
 
     telephony_result = await TelephonyService.initiate_call(
@@ -356,10 +354,15 @@ async def dial_call_now(
                     message_id=dial_in.message_id,
                     audio_asset_id=dial_in.audio_asset_id,
                     language=dial_in.language,
+                    direction="OUTBOUND",
                     recipient_phone=contact.phone,
                     telephony_provider="mock",
                     telephony_call_sid=schedule.telephony_session_id,
                     status=CallStatus.COMPLETED,
+                    call_outcome="COMPLETED",
+                    call_purpose=clean_purpose,
+                    ai_provider_used="builtin",
+                    recording_disclosed=bool(settings.AI_RECORDING_DISCLOSURE_ENABLED),
                     duration_seconds=est_duration,
                     transcript=message_content,
                     summary=f"Completed immediate simulated outbound call in {dial_in.language.upper()} to {contact.name}.",
@@ -386,10 +389,13 @@ async def dial_call_now(
                 message_id=dial_in.message_id,
                 audio_asset_id=dial_in.audio_asset_id,
                 language=dial_in.language,
+                direction="OUTBOUND",
                 recipient_phone=contact.phone,
                 telephony_provider=provider_used,
                 telephony_call_sid=schedule.telephony_session_id or f"FAIL_{schedule.id}",
                 status=CallStatus.FAILED,
+                call_outcome="FAILED",
+                call_purpose=clean_purpose,
                 duration_seconds=0.0,
                 failure_reason=error_msg,
                 started_at=now,
@@ -550,6 +556,10 @@ async def update_schedule(
         schedule.language = schedule_in.language
     if schedule_in.voice_identifier is not None:
         schedule.voice_identifier = schedule_in.voice_identifier
+    if schedule_in.call_purpose is not None:
+        schedule.call_purpose = schedule_in.call_purpose.strip() or None
+    if schedule_in.ai_instructions is not None:
+        schedule.ai_instructions = schedule_in.ai_instructions.strip() or None
     if schedule_in.status is not None:
         if schedule_in.status not in (CallStatus.SCHEDULED, CallStatus.CANCELLED):
             raise HTTPException(
@@ -695,6 +705,16 @@ async def export_call_history(
     res = await db.execute(query)
     logs = res.scalars().all()
 
+    def _csv_safe(val: object, allow_phone_plus: bool = False) -> str:
+        text = str(val or "").replace("\r", " ").replace("\n", " ")
+        if not text:
+            return ""
+        if allow_phone_plus and text.startswith("+") and text[1:].replace(" ", "").isdigit():
+            return text
+        if text[0] in ("=", "+", "-", "@", "\t"):
+            return "'" + text
+        return text
+
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
@@ -705,22 +725,25 @@ async def export_call_history(
         contact_name = l.contact.name if l.contact else "Unknown"
         writer.writerow([
             l.id,
-            contact_name,
-            l.recipient_phone,
+            _csv_safe(contact_name),
+            _csv_safe(l.recipient_phone, allow_phone_plus=True),
             l.created_at.isoformat() if l.created_at else "",
             f"{l.duration_seconds:.1f}",
             l.status.value if hasattr(l.status, 'value') else str(l.status),
-            l.telephony_provider,
-            l.telephony_call_sid or "",
-            (l.summary or "").replace("\n", " "),
-            (l.failure_reason or "").replace("\n", " ")
+            _csv_safe(l.telephony_provider),
+            _csv_safe(l.telephony_call_sid or ""),
+            _csv_safe(l.summary or ""),
+            _csv_safe(l.failure_reason or ""),
         ])
 
     csv_data = output.getvalue()
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=callmate_history_{current_user.id}.csv"}
+        headers={
+            "Content-Disposition": f"attachment; filename=callmate_history_{current_user.id}.csv",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 @router.get("/history/search", response_model=List[CallLogResponse])
@@ -793,9 +816,197 @@ async def get_call_history_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Call record not found")
     return log
 
+@router.get("/voicemails", response_model=List[CallLogResponse])
+async def list_voicemails_and_unanswered_calls(
+    limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists saved inbound voicemails and unanswered calls handled automatically by AI."""
+    query = (
+        select(CallLog)
+        .options(
+            selectinload(CallLog.contact),
+            selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
+        )
+        .where(
+            CallLog.user_id == current_user.id,
+            or_(
+                CallLog.voicemail_saved.is_(True),
+                CallLog.call_outcome.in_(["VOICEMAIL", "AI_AUTO_ANSWERED", "MISSED", "HANDOFF"]),
+            ),
+        )
+        .order_by(CallLog.created_at.desc())
+        .limit(limit)
+    )
+    res = await db.execute(query)
+    return res.scalars().all()
+
+
+@router.post("/voicemails", response_model=CallLogResponse, status_code=status.HTTP_201_CREATED)
+async def save_inbound_voicemail(
+    caller_phone: str = Form("Unknown"),
+    caller_name: str = Form(""),
+    language: str = Form("en"),
+    transcript_hint: str = Form(""),
+    file: Optional[UploadFile] = File(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Records/saves an incoming caller voicemail audio file (when user did not receive the call),
+    transcribes it, generates a friendly AI reply + call summary, and stores it in CallLog for playback.
+    """
+    from backend.app.schemas.contact import normalize_phone_number
+    from backend.app.services.notification_service import create_notification
+    from backend.app.services.speech_service import SpeechService
+    from backend.app.services.storage_service import StorageService
+    from backend.app.services.summary_service import generate_and_save_call_summary
+    from backend.app.services.voice_orchestrator_service import VoiceOrchestratorService
+
+    norm_phone = caller_phone.strip() or "Unknown"
+    try:
+        if norm_phone != "Unknown":
+            norm_phone = normalize_phone_number(norm_phone)
+    except ValueError:
+        pass
+
+    matched_contact = None
+    if norm_phone != "Unknown":
+        c_res = await db.execute(
+            select(Contact).where(Contact.user_id == current_user.id, Contact.phone == norm_phone)
+        )
+        matched_contact = c_res.scalars().first()
+
+    caller_label = caller_name.strip() or (matched_contact.name if matched_contact else norm_phone)
+    lang = language.strip().lower() if language.strip().lower() in ("en", "hi", "kn") else (current_user.preferred_language or "en")
+
+    audio_bytes: Optional[bytes] = None
+    audio_asset_id: Optional[int] = None
+    voicemail_url: Optional[str] = None
+    voicemail_duration = 0.0
+    filename = "voicemail.webm"
+
+    if file is not None:
+        audio_bytes = await file.read()
+        if audio_bytes:
+            safe_ext, safe_mime = StorageService.validate_audio_upload(
+                filename=file.filename or "voicemail.webm",
+                content_type=file.content_type,
+                content=audio_bytes,
+            )
+            filename = f"voicemail{safe_ext}"
+            stored_path = await StorageService.save_audio_file(audio_bytes, filename)
+            voicemail_duration = round(max(1.0, len(audio_bytes) / 16000.0), 1)
+            asset = AudioAsset(
+                user_id=current_user.id,
+                title=f"Voicemail from {caller_label}",
+                file_path=stored_path,
+                file_size_bytes=len(audio_bytes),
+                duration_seconds=voicemail_duration,
+                mime_type=safe_mime,
+                is_synthetic_ai=False,
+                is_user_recording=False,
+            )
+            db.add(asset)
+            await db.flush()
+            audio_asset_id = asset.id
+            voicemail_url = f"/api/v1/audio/{asset.id}/file"
+
+    stt = await VoiceOrchestratorService.speech_adapter.transcribe(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        hint_language=lang,
+        transcript_hint=transcript_hint,
+    )
+    spoken_text = (stt.get("transcript") or transcript_hint or "").strip()
+    if not spoken_text and audio_bytes:
+        spoken_text = "Caller left an audio voicemail while you were unavailable."
+    elif not spoken_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide voicemail audio or a spoken message.",
+        )
+
+    ai_turn = await VoiceOrchestratorService.generate_turn_response(
+        caller_utterance=spoken_text,
+        direction="INBOUND",
+        call_ref=f"vm-{uuid.uuid4().hex[:8]}",
+        language=lang,
+        caller_name=caller_label,
+        call_purpose="Unanswered incoming call voicemail",
+        turn_number=1,
+    )
+    ai_reply = ai_turn.get("reply") or "Thank you, your message has been saved for the owner."
+
+    now = datetime.now(timezone.utc)
+    call_log = CallLog(
+        user_id=current_user.id,
+        contact_id=matched_contact.id if matched_contact else None,
+        audio_asset_id=audio_asset_id,
+        language=lang,
+        direction="INBOUND",
+        recipient_phone=norm_phone,
+        telephony_provider="twilio_inbound",
+        telephony_call_sid=f"VM_{uuid.uuid4().hex[:20]}",
+        status=CallStatus.COMPLETED,
+        call_outcome="VOICEMAIL",
+        call_purpose="Unanswered incoming call voicemail",
+        ai_provider_used=ai_turn.get("ai_provider"),
+        recording_disclosed=True,
+        voicemail_url=voicemail_url,
+        voicemail_duration_seconds=voicemail_duration,
+        voicemail_saved=True,
+        duration_seconds=voicemail_duration,
+        transcript=f"Caller: {spoken_text}\nAI: {ai_reply}",
+        summary=f"Voicemail from {caller_label}: {spoken_text[:180]}",
+        started_at=now,
+        ended_at=now,
+    )
+    db.add(call_log)
+    await db.flush()
+
+    await create_notification(
+        db,
+        user_id=current_user.id,
+        notif_type="VOICEMAIL",
+        title=f"New voicemail from {caller_label}",
+        message=spoken_text[:300],
+        reference_type="CALL_LOG",
+        reference_id=str(call_log.id),
+        commit=False,
+    )
+    await db.commit()
+
+    try:
+        await generate_and_save_call_summary(db, user_id=current_user.id, call_log_id=call_log.id)
+    except Exception:
+        pass
+
+    reloaded = await db.execute(
+        select(CallLog)
+        .options(
+            selectinload(CallLog.contact),
+            selectinload(CallLog.message),
+            selectinload(CallLog.audio_asset),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.contact),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.message),
+            selectinload(CallLog.schedule).selectinload(CallSchedule.audio_asset),
+        )
+        .where(CallLog.id == call_log.id)
+    )
+    return reloaded.scalars().first()
+
+
 @router.get("/history", response_model=List[CallLogResponse])
 async def list_call_history(
     status_filter: Optional[str] = Query(None),
+    direction: Optional[str] = Query(None),
+    outcome: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=100),
     current_user: User = Depends(get_current_user),
@@ -816,16 +1027,26 @@ async def list_call_history(
     )
     if status_filter and status_filter.strip().upper() != "ALL":
         clean_status = status_filter.strip().upper()
-        if clean_status in CallStatus.__members__:
+        if clean_status == "MISSED":
+            query = query.where(CallLog.call_outcome == "MISSED")
+        elif clean_status in CallStatus.__members__:
             query = query.where(CallLog.status == CallStatus[clean_status])
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid call status filter: {status_filter}"
             )
+    if direction and direction.strip().upper() in ("INBOUND", "OUTBOUND"):
+        clean_dir = direction.strip().upper()
+        if clean_dir == "INBOUND":
+            query = query.where(or_(CallLog.direction == "INBOUND", CallLog.telephony_provider == "twilio_inbound"))
+        else:
+            query = query.where(CallLog.direction != "INBOUND", CallLog.telephony_provider != "twilio_inbound")
+    if outcome and outcome.strip().upper() != "ALL":
+        query = query.where(CallLog.call_outcome == outcome.strip().upper())
     if search:
         s = f"%{search.strip()}%"
-        query = query.where(or_(CallLog.recipient_phone.ilike(s), Contact.name.ilike(s)))
+        query = query.where(or_(CallLog.recipient_phone.ilike(s), Contact.name.ilike(s), CallLog.call_purpose.ilike(s)))
         
     query = query.order_by(CallLog.created_at.desc()).limit(limit)
     res = await db.execute(query)

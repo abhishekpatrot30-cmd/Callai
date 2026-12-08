@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, EmailStr, Field
 
 class UserRegister(BaseModel):
@@ -24,7 +24,7 @@ class TokenResponse(BaseModel):
     user: dict
 
 class TokenRefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 class EmailVerificationRequest(BaseModel):
     email: EmailStr
@@ -51,3 +51,15 @@ class ResetPasswordConfirmRequest(BaseModel):
 class OnboardingRequest(BaseModel):
     preferred_language: str = Field(default="en", pattern="^(en|hi|kn)$")
     preferred_voice: str = Field(default="alloy", max_length=64)
+
+
+class OtpLoginRequest(BaseModel):
+    channel: Literal["google", "phone"]
+    identifier: str = Field(min_length=3, max_length=255)
+
+
+class OtpLoginVerifyRequest(BaseModel):
+    channel: Literal["google", "phone"]
+    identifier: str = Field(min_length=3, max_length=255)
+    code: str = Field(min_length=6, max_length=12, pattern=r"^\d{6,12}$")
+    remember_me: bool = False

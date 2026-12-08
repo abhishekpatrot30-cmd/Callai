@@ -9,13 +9,17 @@ import {
   Mail,
   ArrowRight,
   AlertCircle,
+  CheckCircle2,
   Eye,
   EyeOff,
-  User as UserIcon,
-  Phone
+  Phone,
+  KeyRound,
+  ArrowLeft,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+
+type OtpChannel = "google" | "phone" | null;
 
 export default function LoginPage() {
   const router = useRouter();
@@ -27,28 +31,93 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // Real OTP verification login state (Google Account Email OTP / Phone SMS OTP)
+  const [otpChannel, setOtpChannel] = useState<OtpChannel>(null);
+  const [otpIdentifier, setOtpIdentifier] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [maskedTarget, setMaskedTarget] = useState<string | null>(null);
+
+  const completeLoginSuccess = (data: any) => {
+    login(data.access_token, data.user, data.refresh_token);
+    if (!data.user.onboarding_completed) {
+      router.push("/onboarding");
+    } else {
+      router.push("/dashboard");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
     setErrorMessage(null);
+    setSuccessMessage(null);
 
     try {
       const data = await api.login({
         identifier: identifier.trim(),
         password,
-        remember_me: rememberMe
+        remember_me: rememberMe,
       });
-      login(data.access_token, data.user);
-
-      // Check onboarding state: if not completed, route to /onboarding
-      if (!data.user.onboarding_completed) {
-        router.push("/onboarding");
-      } else {
-        router.push("/dashboard");
-      }
+      completeLoginSuccess(data);
     } catch (err: any) {
       setErrorMessage(err.message || "Invalid credentials. Please verify your email or phone and password.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const openOtpChannel = (channel: "google" | "phone") => {
+    setOtpChannel(channel);
+    setOtpIdentifier(channel === "google" && identifier.includes("@") ? identifier.trim() : channel === "phone" && !identifier.includes("@") ? identifier.trim() : "");
+    setOtpCode("");
+    setOtpSent(false);
+    setMaskedTarget(null);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+  };
+
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpChannel) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const res = await api.requestOtpLogin({
+        channel: otpChannel,
+        identifier: otpIdentifier.trim(),
+      });
+      setOtpSent(true);
+      setMaskedTarget(res.masked_target || otpIdentifier.trim());
+      setSuccessMessage(res.message || "Verification OTP sent. Enter the 6-digit code to sign in.");
+    } catch (err: any) {
+      setOtpSent(false);
+      setErrorMessage(err.message || "Could not send verification OTP.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleVerifyOtpLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otpChannel) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+
+    try {
+      const data = await api.verifyOtpLogin({
+        channel: otpChannel,
+        identifier: otpIdentifier.trim(),
+        code: otpCode.trim(),
+        remember_me: rememberMe,
+      });
+      completeLoginSuccess(data);
+    } catch (err: any) {
+      setErrorMessage(err.message || "Invalid or expired OTP code. Verification failed.");
     } finally {
       setIsLoading(false);
     }
@@ -62,120 +131,267 @@ export default function LoginPage() {
             <PhoneCall className="w-6 h-6" />
           </div>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Welcome Back
+            Ai-personalcallassistant
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Login to your CallMate AI account with email or mobile number
+            {otpChannel === "google"
+              ? "Sign in by verifying a real OTP sent to your Google email"
+              : otpChannel === "phone"
+              ? "Sign in by verifying a real SMS OTP sent to your phone number"
+              : "Login to your account with email or mobile number"}
           </p>
         </div>
 
         {errorMessage && (
           <div
             role="alert"
-            className="mb-5 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5"
+            className="mb-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5"
           >
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
             <span>{errorMessage}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label
-              htmlFor="identifier"
-              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-            >
-              Email Address or Mobile Number
-            </label>
-            <div className="relative">
-              {identifier.includes("@") ? (
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              ) : (
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              )}
-              <input
-                id="identifier"
-                type="text"
-                required
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="you@example.com or +919876543210"
-                className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-            </div>
-            <p className="text-[11px] text-slate-400 mt-1">Accepts standard email or 10-digit / +91 mobile number</p>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label
-                htmlFor="password"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                Password
-              </label>
-              <Link
-                href="/forgot-password"
-                className="text-xs font-medium text-brand-600 dark:text-brand-400 hover:underline"
-              >
-                Forgot password?
-              </Link>
-            </div>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              <input
-                id="password"
-                type={showPassword ? "text" : "password"}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Remember Me */}
-          <div className="flex items-center justify-between pt-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
-              />
-              <span className="text-xs text-slate-600 dark:text-slate-400">Remember me for 30 days</span>
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full py-3 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-glow transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2 focus-visible:ring-2 focus-visible:ring-brand-500 outline-none"
+        {successMessage && (
+          <div
+            role="status"
+            className="mb-4 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs flex items-start gap-2.5"
           >
-            {isLoading ? (
-              <div className="flex items-center gap-2">
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>Signing In...</span>
-              </div>
-            ) : (
-              <>
-                <span>Sign In to CallMate</span>
-                <ArrowRight className="w-4 h-4" />
-              </>
-            )}
-          </button>
-        </form>
+            <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>{successMessage}</span>
+          </div>
+        )}
 
-        <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-6">
+        {otpChannel === null ? (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="identifier"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Email Address or Mobile Number
+              </label>
+              <div className="relative">
+                {identifier.includes("@") ? (
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                ) : (
+                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                )}
+                <input
+                  id="identifier"
+                  type="text"
+                  required
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="you@example.com or +919876543210"
+                  className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">Accepts standard email or 10-digit / +91 mobile number</p>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="password"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Password
+                </label>
+                <Link
+                  href="/forgot-password"
+                  className="text-xs font-medium text-brand-600 dark:text-brand-400 hover:underline"
+                >
+                  Forgot password?
+                </Link>
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
+                />
+                <span className="text-xs text-slate-600 dark:text-slate-400">Remember me for 30 days</span>
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-3 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-glow transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2 focus-visible:ring-2 focus-visible:ring-brand-500 outline-none"
+            >
+              {isLoading ? (
+                <div className="flex items-center gap-2">
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <span>Signing In...</span>
+                </div>
+              ) : (
+                <>
+                  <span>Sign In to Ai-personalcallassistant</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => {
+                setOtpChannel(null);
+                setErrorMessage(null);
+                setSuccessMessage(null);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-brand-600"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to password login</span>
+            </button>
+
+            <form onSubmit={otpSent ? handleVerifyOtpLogin : handleRequestOtp} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="otp-identifier"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  {otpChannel === "google" ? "Registered Google Email Address" : "Registered Phone Number"}
+                </label>
+                <div className="relative">
+                  {otpChannel === "google" ? (
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  ) : (
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  )}
+                  <input
+                    id="otp-identifier"
+                    type={otpChannel === "google" ? "email" : "tel"}
+                    required
+                    disabled={otpSent}
+                    value={otpIdentifier}
+                    onChange={(e) => setOtpIdentifier(e.target.value)}
+                    placeholder={otpChannel === "google" ? "yourname@gmail.com" : "+919876543210"}
+                    className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white disabled:opacity-70 focus:outline-none focus:ring-2 focus:ring-brand-500"
+                  />
+                </div>
+              </div>
+
+              {otpSent && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="otp-code"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Enter 6-Digit OTP ({maskedTarget})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtpSent(false);
+                        setOtpCode("");
+                        setErrorMessage(null);
+                      }}
+                      className="text-[11px] font-semibold text-brand-600 hover:underline"
+                    >
+                      Change / Resend
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                    <input
+                      id="otp-code"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6,12}"
+                      required
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                      placeholder="6-digit OTP code"
+                      className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm tracking-widest font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full py-3 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-glow transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {isLoading ? (
+                  <span>{otpSent ? "Verifying OTP..." : "Sending OTP..."}</span>
+                ) : (
+                  <>
+                    <span>{otpSent ? "Verify OTP & Login" : "Send Verification OTP"}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Login Card Footer: Real OTP Verification Sign-In Options */}
+        <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <p className="text-center text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Or Verify & Sign In With OTP
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => openOtpChannel("google")}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-all ${
+                otpChannel === "google"
+                  ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300"
+                  : "border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:border-brand-400"
+              }`}
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.2-1.4 3.6-5.4 3.6-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.2 14.6 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12z" />
+              </svg>
+              <span>Login with Google</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openOtpChannel("phone")}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border text-xs font-semibold transition-all ${
+                otpChannel === "phone"
+                  ? "border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300"
+                  : "border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:border-brand-400"
+              }`}
+            >
+              <Phone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Login with Phone</span>
+            </button>
+          </div>
+        </div>
+
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-5">
           Don&apos;t have an account?{" "}
           <Link href="/register" className="font-semibold text-brand-600 dark:text-brand-400 hover:underline">
             Register here

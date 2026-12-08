@@ -1,0 +1,92 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
+import { useAuth } from "@/lib/auth-context";
+import { api } from "@/lib/api";
+import DashboardLayout from "@/components/dashboard/DashboardLayout";
+import CallDetailModal from "@/components/CallDetailModal";
+import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
+import type { NotificationItem } from "@/types/assistant";
+
+function getWorkspaceTitle(pathname: string): string {
+  if (pathname.startsWith("/assistant")) return "AI Assistant";
+  if (pathname.startsWith("/incoming-calls")) return "Incoming Calls & Voicemail";
+  if (pathname.startsWith("/outgoing-calls")) return "Outgoing Calls";
+  if (pathname.startsWith("/upcoming-calls")) return "Upcoming & Missed Calls";
+  if (pathname.startsWith("/calls")) return "Call Manager";
+  if (pathname.startsWith("/contacts")) return "Contacts";
+  if (pathname.startsWith("/history")) return "Call History";
+  if (pathname.startsWith("/schedules")) return "Call Schedules";
+  if (pathname.startsWith("/automations")) return "Smart Automations";
+  if (pathname.startsWith("/conversations")) return "Conversations";
+  if (pathname.startsWith("/voices")) return "Voice Studio";
+  if (pathname.startsWith("/voice-settings")) return "AI Training & Voice";
+  if (pathname.startsWith("/notifications")) return "Notifications";
+  if (pathname.startsWith("/usage")) return "Usage Metrics";
+  if (pathname.startsWith("/billing")) return "Plan & Billing";
+  if (pathname.startsWith("/profile")) return "Profile & Account";
+  if (pathname.startsWith("/settings")) return "Settings";
+  if (pathname.startsWith("/composer")) return "Messages";
+  return "CallMate AI";
+}
+
+export default function WorkspaceShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname() || "/dashboard";
+  const { user, logout } = useAuth();
+
+  const [aiState, setAiState] = useState<AIAssistantState>("ready");
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
+
+  const loadShellData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [notifRes, aiCapRes] = await Promise.all([
+        api.listNotifications({ limit: 15 }).catch(() => ({ items: [], unread_count: 0 })),
+        api.getAiCapabilities().catch(() => null),
+      ]);
+      setNotifications(notifRes?.items || []);
+      setUnreadCount(notifRes?.unread_count || 0);
+      const providers = aiCapRes?.providers || [];
+      const healthy = providers.some((p: any) => p.configured && p.healthy);
+      setAiState(healthy || providers.length > 0 ? "ready" : "offline");
+    } catch {
+      // Keep non-blocking workspace shell resilient
+    }
+  }, [user]);
+
+  useEffect(() => {
+    loadShellData();
+  }, [loadShellData, pathname]);
+
+  const handleMarkRead = async (id: string) => {
+    await api.markNotificationRead(id);
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    setUnreadCount((c) => Math.max(0, c - 1));
+  };
+
+  const handleMarkAllRead = async () => {
+    await api.markAllNotificationsRead();
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadCount(0);
+  };
+
+  return (
+    <DashboardLayout
+      pageTitle={getWorkspaceTitle(pathname)}
+      aiState={aiState}
+      notifications={notifications}
+      unreadCount={unreadCount}
+      onMarkNotificationRead={handleMarkRead}
+      onMarkAllNotificationsRead={handleMarkAllRead}
+      onSelectCallDetail={(id) => setSelectedCallId(id)}
+      user={user}
+      onLogout={logout}
+    >
+      {children}
+      <CallDetailModal callLogId={selectedCallId} onClose={() => setSelectedCallId(null)} />
+    </DashboardLayout>
+  );
+}

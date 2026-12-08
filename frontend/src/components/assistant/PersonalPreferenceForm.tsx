@@ -12,12 +12,7 @@ interface PersonalPreferenceFormProps {
 }
 
 const TIMEZONES = [
-  "Asia/Kolkata",
-  "UTC",
-  "America/New_York",
-  "Europe/London",
-  "Asia/Singapore",
-  "Asia/Dubai",
+  { value: "Asia/Kolkata", label: "Asia/Kolkata — India Standard Time (IST • UTC+05:30)" },
 ];
 
 export default function PersonalPreferenceForm({
@@ -31,7 +26,7 @@ export default function PersonalPreferenceForm({
   const [style, setStyle] = useState<"polite" | "formal" | "friendly" | "concise">(
     initialPreference.communication_style
   );
-  const [timezone, setTimezone] = useState(initialPreference.timezone);
+  const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [quietStart, setQuietStart] = useState(initialPreference.quiet_hours_start);
   const [quietEnd, setQuietEnd] = useState(initialPreference.quiet_hours_end);
   const [requireConfirm, setRequireConfirm] = useState(initialPreference.require_call_confirmation);
@@ -173,15 +168,15 @@ export default function PersonalPreferenceForm({
         </label>
 
         <label className="space-y-1.5 text-xs">
-          <span className="font-semibold text-slate-700 dark:text-slate-300">IANA Timezone</span>
+          <span className="font-semibold text-slate-700 dark:text-slate-300">System Timezone</span>
           <select
             value={timezone}
             onChange={(e) => setTimezone(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
           >
             {TIMEZONES.map((tz) => (
-              <option key={tz} value={tz}>
-                {tz}
+              <option key={tz.value} value={tz.value}>
+                {tz.label}
               </option>
             ))}
           </select>
