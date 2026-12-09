@@ -140,7 +140,7 @@ export function getBackendUrlMissingPayload() {
 
   return {
     status: "misconfigured",
-    detail: `Backend API URL is not configured on the frontend server (${reason}). On your Render Frontend service -> Environment, set BACKEND_URL to your Render Backend URL (https://...) and restart/redeploy.`,
+    detail: `Backend API URL is not configured on the frontend server (${reason}). On your Frontend host (Vercel/Render) -> Environment Variables, set BACKEND_URL to your Render Backend URL (https://...) and redeploy.`,
     env_check: {
       has_BACKEND_URL: Boolean(cleanEnvValue(process.env.BACKEND_URL)),
       has_BACKEND_PUBLIC_URL: Boolean(cleanEnvValue(process.env.BACKEND_PUBLIC_URL)),

@@ -80,7 +80,12 @@ class TelephonyService:
     @staticmethod
     def get_public_base_url() -> str:
         """Returns the externally reachable backend URL for Twilio TwiML and StatusCallback."""
-        base = (settings.BACKEND_PUBLIC_URL or settings.FRONTEND_URL or "http://127.0.0.1:8000").strip()
+        base = (
+            settings.BACKEND_PUBLIC_URL
+            or os.getenv("RENDER_EXTERNAL_URL", "")
+            or settings.FRONTEND_URL
+            or "http://127.0.0.1:8000"
+        ).strip()
         return base.rstrip("/")
 
     @staticmethod

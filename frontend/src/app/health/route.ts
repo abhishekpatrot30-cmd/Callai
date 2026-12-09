@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getBackendUrlMissingPayload, getServerBackendBase } from "@/lib/api-config";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET() {
   const backendBase = getServerBackendBase();

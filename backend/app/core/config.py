@@ -30,6 +30,7 @@ class Settings(BaseSettings):
         "backend",
         "test",
         "testserver",
+        "callai-6k0f.onrender.com",
     ]
     TRUST_PROXY_HEADERS: bool = False
     FORCE_HTTPS: bool = False
@@ -48,6 +49,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8000",
         "https://localhost:3000",
         "https://127.0.0.1:3000",
+        "https://callassistant-roan.vercel.app",
+        "https://callai-6k0f.onrender.com",
     ]
     
     # Database (resolved inside backend/ when relative SQLite path is used)

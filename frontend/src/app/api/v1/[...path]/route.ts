@@ -2,6 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { getBackendUrlMissingPayload, getServerBackendBase } from "@/lib/api-config";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const ALLOWED_REQUEST_HEADERS = new Set([
+  "authorization",
+  "content-type",
+  "accept",
+  "accept-language",
+  "cookie",
+  "user-agent",
+  "x-requested-with",
+  "x-callmate-signature",
+  "x-twilio-signature",
+]);
 
 async function proxyRequest(
   req: NextRequest,
@@ -19,7 +32,7 @@ async function proxyRequest(
   const forwardHeaders = new Headers();
   req.headers.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (lower !== "host" && lower !== "connection" && lower !== "content-length") {
+    if (ALLOWED_REQUEST_HEADERS.has(lower)) {
       forwardHeaders.set(key, value);
     }
   });
@@ -32,14 +45,20 @@ async function proxyRequest(
       method: req.method,
       headers: forwardHeaders,
       body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
+      cache: "no-store",
       redirect: "follow",
     });
 
     const resHeaders = new Headers();
     upstream.headers.forEach((value, key) => {
       const lower = key.toLowerCase();
-      if (lower !== "transfer-encoding" && lower !== "content-encoding") {
-        resHeaders.set(key, value);
+      if (
+        lower !== "transfer-encoding" &&
+        lower !== "content-encoding" &&
+        lower !== "content-length" &&
+        lower !== "connection"
+      ) {
+        resHeaders.append(key, value);
       }
     });
 
@@ -48,8 +67,9 @@ async function proxyRequest(
       headers: resHeaders,
     });
   } catch (err: any) {
+    const reason = err?.cause?.code || err?.cause?.message || err?.message || "network error";
     return NextResponse.json(
-      { detail: `Could not reach backend API (${err?.message || "network error"}).` },
+      { detail: `Could not reach backend API (${reason}).` },
       { status: 502 }
     );
   }
