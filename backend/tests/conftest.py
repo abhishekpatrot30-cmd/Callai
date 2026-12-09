@@ -36,8 +36,10 @@ TestSessionLocal = async_sessionmaker(
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def setup_test_db():
-    # Disable outbound SMTP, Twilio Verify, commercial Twilio Calls, and external AI keys during automated tests
-    original_smtp_host = settings.SMTP_HOST
+    # Disable outbound email APIs, Twilio Verify, commercial Twilio Calls, and external AI keys during automated tests
+    original_resend_key = settings.RESEND_API_KEY
+    original_brevo_key = settings.BREVO_API_KEY
+    original_sendgrid_key = settings.SENDGRID_API_KEY
     original_twilio_verify_sid = settings.TWILIO_VERIFY_SERVICE_SID
     original_telephony_provider = settings.TELEPHONY_PROVIDER
     original_telephony_sid = settings.TELEPHONY_ACCOUNT_SID
@@ -47,7 +49,9 @@ async def setup_test_db():
     original_anthropic_key = settings.ANTHROPIC_API_KEY
     original_ai_provider = settings.AI_PROVIDER
 
-    settings.SMTP_HOST = ""
+    settings.RESEND_API_KEY = ""
+    settings.BREVO_API_KEY = ""
+    settings.SENDGRID_API_KEY = ""
     settings.TWILIO_VERIFY_SERVICE_SID = ""
     settings.TELEPHONY_PROVIDER = "mock"
     settings.TELEPHONY_ACCOUNT_SID = ""
@@ -57,12 +61,16 @@ async def setup_test_db():
     settings.ANTHROPIC_API_KEY = ""
     settings.AI_PROVIDER = "auto"
     ai_provider_manager.reset_state()
+    from backend.app.services.communication_service import CommunicationService
+    CommunicationService._brevo_sender_cache.clear()
 
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield
-    settings.SMTP_HOST = original_smtp_host
+    settings.RESEND_API_KEY = original_resend_key
+    settings.BREVO_API_KEY = original_brevo_key
+    settings.SENDGRID_API_KEY = original_sendgrid_key
     settings.TWILIO_VERIFY_SERVICE_SID = original_twilio_verify_sid
     settings.TELEPHONY_PROVIDER = original_telephony_provider
     settings.TELEPHONY_ACCOUNT_SID = original_telephony_sid

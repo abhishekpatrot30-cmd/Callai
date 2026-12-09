@@ -576,7 +576,7 @@ async def test_google_and_phone_otp_login_works_for_every_account(
         return True
 
     monkeypatch.setattr(CommunicationService, "send_email_verification", classmethod(lambda cls, email, code, full_name="", purpose="verification": fake_send_email(email, code, full_name, purpose)))
-    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key", raising=False)
 
     # 1. Google Email OTP send + verify logs user in cleanly as standard user
     req_google = await client.post(
@@ -667,7 +667,7 @@ async def test_otp_login_allows_immediate_resend_without_cooldown(
         "send_email_verification",
         classmethod(lambda cls, email, code, full_name="", purpose="verification": fake_send_email(email, code, full_name, purpose)),
     )
-    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key", raising=False)
     monkeypatch.setattr(settings, "APP_ENV", "development")
 
     first = await client.post("/api/v1/auth/otp-login/request", json={"channel": "google", "identifier": user_email})

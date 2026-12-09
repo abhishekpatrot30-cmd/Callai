@@ -1,5 +1,6 @@
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 @pytest.mark.asyncio
 async def test_user_registration_and_login(client: AsyncClient):
@@ -73,62 +74,88 @@ async def test_refresh_token_validation_and_whitespace_phone(client: AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_smtp_email_dispatch_and_unconfigured_fallback(monkeypatch):
+async def test_https_email_dispatch_and_unconfigured_fallback(monkeypatch):
+    import httpx
     from backend.app.core.config import settings
     from backend.app.services.communication_service import CommunicationService
 
-    # 1. Without SMTP_HOST configured, falls back cleanly without sending over network
-    monkeypatch.setattr(settings, "SMTP_HOST", "")
+    # 1. Without an HTTPS email key configured, falls back cleanly without sending over network
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "")
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "")
+    monkeypatch.setattr(settings, "SENDGRID_API_KEY", "")
     sent_unconfigured = await CommunicationService.send_email_verification(
         "user@example.com", "654321", "Priya Sharma"
     )
     assert sent_unconfigured is False
 
-    # 2. With SMTP_HOST configured, constructs and sends MIME email via aiosmtplib
+    # 2. With RESEND_API_KEY configured, constructs and posts transactional email over HTTPS
     captured = {}
 
-    async def fake_smtp_send(message, **kwargs):
-        captured["message"] = message
-        captured["kwargs"] = kwargs
+    class _FakeResponse:
+        status_code = 200
+        text = '{"id":"re_test"}'
 
-    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
-    monkeypatch.setattr(settings, "SMTP_PORT", 587)
-    monkeypatch.setattr(settings, "SMTP_USERNAME", "mailer@example.com")
-    monkeypatch.setattr(settings, "SMTP_PASSWORD", "secret")
-    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "no-reply@callmate.ai")
-    monkeypatch.setattr(settings, "SMTP_USE_TLS", True)
-    monkeypatch.setattr(settings, "SMTP_USE_SSL", False)
-    monkeypatch.setattr("backend.app.services.communication_service.aiosmtplib.send", fake_smtp_send)
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return _FakeResponse()
+
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "no-reply@callmate.ai")
+    monkeypatch.setattr(settings, "EMAIL_FROM_NAME", "CallMate AI")
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
     sent_live = await CommunicationService.send_email_verification(
         "recipient@example.com", "987654", "Ananya", purpose="password_reset"
     )
     assert sent_live is True
-    assert captured["kwargs"]["hostname"] == "smtp.example.com"
-    assert captured["kwargs"]["port"] == 587
-    assert captured["kwargs"]["start_tls"] is True
-    assert captured["kwargs"]["use_tls"] is False
-    assert captured["message"]["To"] == "recipient@example.com"
-    assert "Password Reset" in captured["message"]["Subject"]
-    plain_body = captured["message"].get_body(preferencelist=("plain",)).get_content()
-    html_body = captured["message"].get_body(preferencelist=("html",)).get_content()
-    assert "987654" in plain_body
-    assert "987654" in html_body
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["json"]["to"] == ["recipient@example.com"]
+    assert "Password Reset" in captured["json"]["subject"]
+    assert "987654" in captured["json"]["text"]
+    assert "987654" in captured["json"]["html"]
 
 
 @pytest.mark.asyncio
 async def test_superadmin_notified_on_register_and_login(client: AsyncClient, monkeypatch):
+    import httpx
     from backend.app.core.config import settings
 
     sent_emails = []
 
-    async def fake_smtp_send(message, **kwargs):
-        sent_emails.append(message)
+    class _FakeResponse:
+        status_code = 200
+        text = '{"id":"re_reg"}'
 
-    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
-    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "no-reply@callmate.ai")
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            sent_emails.append({"url": url, "json": json})
+            return _FakeResponse()
+
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "no-reply@callmate.ai")
     monkeypatch.setattr(settings, "SUPERADMIN_EMAIL", "superadmin@example.com")
-    monkeypatch.setattr("backend.app.services.communication_service.aiosmtplib.send", fake_smtp_send)
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
 
     # 1. Register sends verification email to user ONLY, never leaking registration details to admin
     reg_res = await client.post("/api/v1/auth/register", json={
@@ -140,11 +167,11 @@ async def test_superadmin_notified_on_register_and_login(client: AsyncClient, mo
     })
     assert reg_res.status_code == 201, reg_res.text
 
-    user_verifications = [m for m in sent_emails if m["To"] == "notify.user@example.com"]
+    user_verifications = [m for m in sent_emails if "notify.user@example.com" in m["json"]["to"]]
     assert len(user_verifications) >= 1
     reg_admin_alerts = [
         m for m in sent_emails
-        if m["To"] == "superadmin@example.com" and "New User Registration" in m["Subject"]
+        if "superadmin@example.com" in m["json"]["to"] and "New User Registration" in m["json"]["subject"]
     ]
     assert len(reg_admin_alerts) == 0
 
@@ -157,7 +184,7 @@ async def test_superadmin_notified_on_register_and_login(client: AsyncClient, mo
 
     login_admin_alerts = [
         m for m in sent_emails
-        if m["To"] == "superadmin@example.com" and "User Login Alert" in m["Subject"]
+        if "superadmin@example.com" in m["json"]["to"] and "User Login Alert" in m["json"]["subject"]
     ]
     assert len(login_admin_alerts) == 0
 
@@ -258,3 +285,104 @@ async def test_twilio_verify_client_send_and_check(monkeypatch):
         assert False, "Expected HTTPException when Twilio Verify is unconfigured"
     except HTTPException as exc:
         assert exc.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_brevo_gmail_otp_priority_and_sender_autoresolve(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    import uuid as _u
+    import httpx
+    from backend.app.core.config import settings
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.services.communication_service import CommunicationService
+
+    CommunicationService._brevo_sender_cache.clear()
+
+    uniq = _u.uuid4().hex[:6]
+    gmail_addr = f"callmate.user.{uniq}@gmail.com"
+    db_session.add(
+        User(
+            email=gmail_addr,
+            phone=f"+919833{int(uniq, 16) % 1000000:06d}",
+            hashed_password=get_password_hash("StrongPassword123!"),
+            full_name="Gmail OTP User",
+            role=UserRole.USER,
+            status=UserStatus.ACTIVE,
+            is_verified=False,
+            email_verified=False,
+            phone_verified=False,
+        )
+    )
+    await db_session.commit()
+
+    posted_requests = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, headers=None):
+            assert url == "https://api.brevo.com/v3/senders"
+            assert headers and headers.get("api-key") == "xkeysib-test-brevo-key"
+            return _FakeResp(
+                200,
+                {
+                    "senders": [
+                        {"id": 1, "name": "CallMate Verified", "email": "verified.sender@gmail.com", "active": True}
+                    ]
+                },
+            )
+
+        async def post(self, url, headers=None, json=None):
+            posted_requests.append({"url": url, "headers": headers, "json": json})
+            return _FakeResp(201, {"messageId": "<brevo-msg-1>"})
+
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "xkeysib-test-brevo-key")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_stale_free_tier_key")
+    monkeypatch.setattr(settings, "EMAIL_FROM", "")
+    monkeypatch.setattr(settings, "EMAIL_FROM_NAME", "CallMate AI")
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    req_res = await client.post(
+        "/api/v1/auth/otp-login/request",
+        json={"channel": "google", "identifier": gmail_addr},
+    )
+    assert req_res.status_code == 200, req_res.text
+    assert len(posted_requests) == 1
+    sent_call = posted_requests[0]
+    assert sent_call["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert sent_call["headers"]["api-key"] == "xkeysib-test-brevo-key"
+    assert sent_call["json"]["sender"]["email"] == "verified.sender@gmail.com"
+    assert sent_call["json"]["to"] == [{"email": gmail_addr}]
+
+    import re as _re
+    otp_match = _re.search(r"Verification Code:\s*(\d{6})", sent_call["json"]["textContent"])
+    assert otp_match is not None
+    otp_code = otp_match.group(1)
+
+    verify_res = await client.post(
+        "/api/v1/auth/otp-login/verify",
+        json={"channel": "google", "identifier": gmail_addr, "code": otp_code},
+    )
+    assert verify_res.status_code == 200, verify_res.text
+    assert verify_res.json()["user"]["email"] == gmail_addr
+    assert verify_res.json()["user"]["email_verified"] is True

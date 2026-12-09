@@ -93,19 +93,12 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_VERIFY_SERVICE_SID: str = ""
 
-    # Email / HTTPS API (Render Free Tier safe) & SMTP Delivery
+    # Transactional Email HTTPS API Delivery (Resend, Brevo, SendGrid)
     RESEND_API_KEY: str = ""
     BREVO_API_KEY: str = ""
     SENDGRID_API_KEY: str = ""
     EMAIL_FROM: str = ""
-    SMTP_HOST: str = ""
-    SMTP_PORT: int = 587
-    SMTP_USERNAME: str = ""
-    SMTP_PASSWORD: str = ""
-    SMTP_FROM_EMAIL: str = ""
-    SMTP_FROM_NAME: str = "CallMate AI"
-    SMTP_USE_TLS: bool = True
-    SMTP_USE_SSL: bool = False
+    EMAIL_FROM_NAME: str = "CallMate AI"
     
     # Storage (resolved inside backend/ when relative path is used)
     STORAGE_BACKEND: str = "local"

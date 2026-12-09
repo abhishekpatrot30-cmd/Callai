@@ -496,7 +496,7 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
     if not sent and not os.environ.get("PYTEST_CURRENT_TEST") and not expose_dev_code:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email verification delivery is not configured (set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or SMTP_HOST).",
+            detail="Email verification delivery is not configured (set RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY).",
         )
 
     msg = "A new verification code has been dispatched to your email."
@@ -919,13 +919,13 @@ async def request_otp_login(
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Could not deliver OTP email right now ({exc}). If deployed on Render Free tier, set RESEND_API_KEY or BREVO_API_KEY.",
+                detail=f"Could not deliver OTP email right now ({exc}). Verify RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY.",
             ) from exc
 
         if not sent and not is_test:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Email OTP delivery is not configured on this server (set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or SMTP_HOST).",
+                detail="Email OTP delivery is not configured on this server (set RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY).",
             )
 
         return {

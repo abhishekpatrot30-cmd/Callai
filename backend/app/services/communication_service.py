@@ -5,10 +5,7 @@ import os
 import secrets
 import httpx
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
-from email.utils import formataddr
 from typing import Any, Dict, Optional
-import aiosmtplib
 from sqlalchemy import select, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
@@ -20,6 +17,8 @@ from backend.app.services.audit_service import AuditService
 logger = logging.getLogger(__name__)
 
 class CommunicationService:
+    _brevo_sender_cache: Dict[str, Dict[str, str]] = {}
+
     @staticmethod
     def _hash_code(code: str) -> str:
         """Hash OTP code with SHA-256 before persisting."""
@@ -191,8 +190,187 @@ class CommunicationService:
     def _has_email_delivery() -> bool:
         return any(
             (getattr(settings, field, "") or "").strip()
-            for field in ("RESEND_API_KEY", "BREVO_API_KEY", "SENDGRID_API_KEY", "SMTP_HOST")
+            for field in ("RESEND_API_KEY", "BREVO_API_KEY", "SENDGRID_API_KEY")
         )
+
+    @classmethod
+    async def _fetch_brevo_verified_sender(
+        cls,
+        client: httpx.AsyncClient,
+        brevo_key: str,
+        *,
+        bypass_cache: bool = False,
+    ) -> Optional[Dict[str, str]]:
+        """Resolves an active verified sender from Brevo when EMAIL_FROM is unset or unverified."""
+        cache_key = hashlib.sha256(brevo_key.encode("utf-8")).hexdigest()[:16]
+        if not bypass_cache and cache_key in cls._brevo_sender_cache:
+            return cls._brevo_sender_cache[cache_key]
+
+        get_fn = getattr(client, "get", None)
+        if not callable(get_fn):
+            return None
+
+        try:
+            resp = await get_fn(
+                "https://api.brevo.com/v3/senders",
+                headers={"api-key": brevo_key, "Accept": "application/json"},
+            )
+            if getattr(resp, "status_code", 500) >= 300:
+                return None
+            data = resp.json() if hasattr(resp, "json") else {}
+            senders = data.get("senders") or []
+            active_senders = [
+                s for s in senders
+                if isinstance(s, dict) and s.get("email") and s.get("active", True)
+            ]
+            if not active_senders:
+                return None
+            chosen = active_senders[0]
+            resolved = {
+                "email": str(chosen["email"]).strip(),
+                "name": str(chosen.get("name") or "").strip(),
+            }
+            cls._brevo_sender_cache[cache_key] = resolved
+            return resolved
+        except Exception as exc:
+            logger.debug("Brevo verified sender lookup failed: %s", exc)
+            return None
+
+    @classmethod
+    async def _send_via_brevo(
+        cls,
+        *,
+        to_email: str,
+        subject: str,
+        text_body: str,
+        html_body: Optional[str],
+        from_email: str,
+        from_name: str,
+        brevo_key: str,
+    ) -> bool:
+        """Send transactional email via Brevo HTTPS API with automatic verified-sender fallback."""
+        placeholder_emails = {"", "noreply@callmate.ai", "no-reply@callmate.ai", "noreply@example.com"}
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            sender_email = from_email
+            sender_name = from_name
+
+            if sender_email.lower() in placeholder_emails:
+                resolved = await cls._fetch_brevo_verified_sender(client, brevo_key)
+                if resolved and resolved.get("email"):
+                    sender_email = resolved["email"]
+                    sender_name = resolved.get("name") or sender_name
+                elif not sender_email:
+                    sender_email = "noreply@callmate.ai"
+
+            def _build_payload(s_email: str, s_name: str) -> Dict[str, Any]:
+                body: Dict[str, Any] = {
+                    "sender": {"name": s_name, "email": s_email},
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "textContent": text_body,
+                }
+                if html_body:
+                    body["htmlContent"] = html_body
+                return body
+
+            headers = {
+                "api-key": brevo_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            }
+            r = await client.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers=headers,
+                json=_build_payload(sender_email, sender_name),
+            )
+            if r.status_code < 300:
+                logger.info(f"[BREVO SENT] Dispatched '{subject}' to {to_email}")
+                return True
+
+            # Retry once with Brevo's verified account sender if EMAIL_FROM was rejected
+            if r.status_code in (400, 403) and any(
+                tok in (r.text or "").lower() for tok in ("sender", "verified")
+            ):
+                resolved = await cls._fetch_brevo_verified_sender(client, brevo_key, bypass_cache=True)
+                if resolved and resolved.get("email") and resolved["email"].lower() != sender_email.lower():
+                    retry = await client.post(
+                        "https://api.brevo.com/v3/smtp/email",
+                        headers=headers,
+                        json=_build_payload(resolved["email"], resolved.get("name") or sender_name),
+                    )
+                    if retry.status_code < 300:
+                        logger.info(f"[BREVO SENT] Dispatched '{subject}' to {to_email} via verified sender")
+                        return True
+                    r = retry
+
+            raise RuntimeError(f"Brevo API error {r.status_code}: {(r.text or '')[:220]}")
+
+    @classmethod
+    async def _send_via_resend(
+        cls,
+        *,
+        to_email: str,
+        subject: str,
+        text_body: str,
+        html_body: Optional[str],
+        from_email: str,
+        from_name: str,
+        resend_key: str,
+    ) -> bool:
+        effective_from = from_email or "noreply@callmate.ai"
+        sender = f"{from_name} <{effective_from}>" if from_name and "@" in effective_from else effective_from
+        payload: Dict[str, Any] = {
+            "from": sender,
+            "to": [to_email],
+            "subject": subject,
+            "text": text_body,
+        }
+        if html_body:
+            payload["html"] = html_body
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json=payload,
+            )
+            if r.status_code < 300:
+                logger.info(f"[RESEND SENT] Dispatched '{subject}' to {to_email}")
+                return True
+            raise RuntimeError(f"Resend API error {r.status_code}: {(r.text or '')[:180]}")
+
+    @classmethod
+    async def _send_via_sendgrid(
+        cls,
+        *,
+        to_email: str,
+        subject: str,
+        text_body: str,
+        html_body: Optional[str],
+        from_email: str,
+        from_name: str,
+        sendgrid_key: str,
+    ) -> bool:
+        effective_from = from_email or "noreply@callmate.ai"
+        content = [{"type": "text/plain", "value": text_body}]
+        if html_body:
+            content.append({"type": "text/html", "value": html_body})
+        payload: Dict[str, Any] = {
+            "personalizations": [{"to": [{"email": to_email}]}],
+            "from": {"email": effective_from, "name": from_name},
+            "subject": subject,
+            "content": content,
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                "https://api.sendgrid.com/v3/mail/send",
+                headers={"Authorization": f"Bearer {sendgrid_key}", "Content-Type": "application/json"},
+                json=payload,
+            )
+            if r.status_code < 300:
+                logger.info(f"[SENDGRID SENT] Dispatched '{subject}' to {to_email}")
+                return True
+            raise RuntimeError(f"SendGrid API error {r.status_code}: {(r.text or '')[:180]}")
 
     @classmethod
     async def send_email(
@@ -203,118 +381,51 @@ class CommunicationService:
         html_body: Optional[str] = None,
     ) -> bool:
         """
-        Dispatches an email asynchronously using HTTPS APIs (Resend, Brevo, SendGrid — works on
-        Render Free Web Services where SMTP ports 25/465/587 are blocked) or SMTP via aiosmtplib.
-        Returns False when no email delivery provider is configured.
+        Dispatches transactional email asynchronously over HTTPS APIs
+        (Brevo prioritized, with automatic fallback to Resend and SendGrid).
+        Returns False when no provider key is configured.
         """
-        smtp_host = (settings.SMTP_HOST or "").strip()
-        from_email = (
-            settings.EMAIL_FROM
-            or settings.SMTP_FROM_EMAIL
-            or settings.SMTP_USERNAME
-            or f"noreply@{smtp_host or 'callmate.ai'}"
-        ).strip()
-        from_name = (settings.SMTP_FROM_NAME or settings.APP_NAME).strip()
-
-        resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
-        if resend_key:
-            sender = formataddr((from_name, from_email)) if "@" in from_email else from_email
-            payload: Dict[str, Any] = {
-                "from": sender,
-                "to": [to_email],
-                "subject": subject,
-                "text": text_body,
-            }
-            if html_body:
-                payload["html"] = html_body
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    "https://api.resend.com/emails",
-                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
-                    json=payload,
-                )
-                if r.status_code < 300:
-                    logger.info(f"[RESEND SENT] Dispatched '{subject}' to {to_email}")
-                    return True
-                raise RuntimeError(f"Resend API error {r.status_code}: {r.text[:180]}")
+        from_email = (getattr(settings, "EMAIL_FROM", "") or "").strip()
+        from_name = (getattr(settings, "EMAIL_FROM_NAME", "") or settings.APP_NAME).strip()
 
         brevo_key = (getattr(settings, "BREVO_API_KEY", "") or "").strip()
-        if brevo_key:
-            payload = {
-                "sender": {"name": from_name, "email": from_email},
-                "to": [{"email": to_email}],
-                "subject": subject,
-                "textContent": text_body,
-            }
-            if html_body:
-                payload["htmlContent"] = html_body
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    "https://api.brevo.com/v3/smtp/email",
-                    headers={"api-key": brevo_key, "Content-Type": "application/json"},
-                    json=payload,
-                )
-                if r.status_code < 300:
-                    logger.info(f"[BREVO SENT] Dispatched '{subject}' to {to_email}")
-                    return True
-                raise RuntimeError(f"Brevo API error {r.status_code}: {r.text[:180]}")
-
+        resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
         sendgrid_key = (getattr(settings, "SENDGRID_API_KEY", "") or "").strip()
-        if sendgrid_key:
-            content = [{"type": "text/plain", "value": text_body}]
-            if html_body:
-                content.append({"type": "text/html", "value": html_body})
-            payload = {
-                "personalizations": [{"to": [{"email": to_email}]}],
-                "from": {"email": from_email, "name": from_name},
-                "subject": subject,
-                "content": content,
-            }
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    "https://api.sendgrid.com/v3/mail/send",
-                    headers={"Authorization": f"Bearer {sendgrid_key}", "Content-Type": "application/json"},
-                    json=payload,
-                )
-                if r.status_code < 300:
-                    logger.info(f"[SENDGRID SENT] Dispatched '{subject}' to {to_email}")
-                    return True
-                raise RuntimeError(f"SendGrid API error {r.status_code}: {r.text[:180]}")
 
-        if not smtp_host:
+        providers = []
+        if brevo_key:
+            providers.append(("Brevo", cls._send_via_brevo, {"brevo_key": brevo_key}))
+        if resend_key:
+            providers.append(("Resend", cls._send_via_resend, {"resend_key": resend_key}))
+        if sendgrid_key:
+            providers.append(("SendGrid", cls._send_via_sendgrid, {"sendgrid_key": sendgrid_key}))
+
+        if not providers:
             logger.info(f"[EMAIL NOTIFICATION] To: {to_email} | Subject: {subject} | {text_body}")
             return False
 
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = formataddr((from_name, from_email))
-        msg["To"] = to_email
-        msg.set_content(text_body)
-        if html_body:
-            msg.add_alternative(html_body, subtype="html")
+        last_exc: Optional[Exception] = None
+        for idx, (provider_name, sender_fn, key_kwargs) in enumerate(providers):
+            try:
+                return await sender_fn(
+                    to_email=to_email,
+                    subject=subject,
+                    text_body=text_body,
+                    html_body=html_body,
+                    from_email=from_email,
+                    from_name=from_name,
+                    **key_kwargs,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if idx < len(providers) - 1:
+                    logger.warning("%s dispatch failed for %s (%s); trying next configured email provider.", provider_name, to_email, exc)
+                else:
+                    raise
 
-        use_ssl = bool(settings.SMTP_USE_SSL)
-        use_starttls = bool(settings.SMTP_USE_TLS) and not use_ssl
-
-        try:
-            await aiosmtplib.send(
-                msg,
-                hostname=smtp_host,
-                port=int(settings.SMTP_PORT),
-                username=settings.SMTP_USERNAME or None,
-                password=settings.SMTP_PASSWORD or None,
-                start_tls=use_starttls,
-                use_tls=use_ssl,
-                timeout=15.0,
-            )
-        except (TimeoutError, OSError) as exc:
-            raise RuntimeError(
-                f"SMTP connection to {smtp_host}:{settings.SMTP_PORT} failed or timed out ({exc}). "
-                "Free hosting blocks outbound SMTP ports; set RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY."
-            ) from exc
-
-        logger.info(f"[SMTP SENT] Dispatched '{subject}' to {to_email} via {smtp_host}:{settings.SMTP_PORT}")
-        return True
+        if last_exc:
+            raise last_exc
+        return False
 
     @classmethod
     async def send_email_verification(
@@ -325,7 +436,7 @@ class CommunicationService:
         purpose: str = "verification",
     ) -> bool:
         """
-        Dispatches email verification or password reset code via configured SMTP server.
+        Dispatches email verification or password reset code via configured HTTPS email provider.
         """
         safe_name = (full_name or "there").strip()
         escaped_name = html.escape(safe_name)
@@ -487,7 +598,7 @@ class CommunicationService:
         """
         Generates a real VerificationCode challenge for phone verification/login.
         Uses Twilio Verify SMS when configured; if Twilio Trial rejects an unverified number
-        (e.g. 21608), falls back cleanly to sending the generated 6-digit OTP via SMTP email
+        (e.g. 21608), falls back cleanly to sending the generated 6-digit OTP via HTTPS email
         to the user's registered email address so verification is never bypassed.
         """
         from backend.app.integrations.twilio import TwilioVerifyClient
@@ -546,10 +657,10 @@ class CommunicationService:
                     f"[Phone OTP] Twilio Verify could not SMS {target_clean} ({exc}); "
                     "attempting registered email OTP fallback."
                 )
-                has_smtp_or_test = cls._has_email_delivery() or bool(
+                has_email_or_test = cls._has_email_delivery() or bool(
                     os.environ.get("PYTEST_CURRENT_TEST")
                 )
-                if fallback_email and has_smtp_or_test:
+                if fallback_email and has_email_or_test:
                     try:
                         sent = await cls.send_email_verification(
                             email=fallback_email,
@@ -580,7 +691,7 @@ class CommunicationService:
                     detail=(
                         "Twilio Trial cannot send SMS to unverified phone numbers, and email OTP fallback "
                         "could not be delivered. Verify this number in Twilio Verified Caller IDs or configure "
-                        "RESEND_API_KEY / BREVO_API_KEY / SMTP on the backend."
+                        "RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY on the backend."
                     ),
                 )
 
