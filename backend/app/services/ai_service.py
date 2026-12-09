@@ -291,7 +291,7 @@ class AIService:
             f"(powered by OpenAI & Google Gemini). Reply concisely (1-3 friendly, natural sentences unless asked for details) "
             f"in everyday conversational {get_language_label(effective_lang)} (code '{effective_lang}') with a {tone} tone, "
             "just like a helpful real human assistant. "
-            f"You are fully trained in 7 languages ({supported_list}). "
+            f"You are fully trained in {len(LANGUAGE_METADATA)} languages ({supported_list}). "
             "Automatically match and reply in the language the user talks or writes in (if the user switches language, switch immediately into that language). "
             "You help users with: (1) instant outbound AI calls to any saved contact (e.g., 'Call Rahul' automatically dials the matching contact), "
             "(2) automatic inbound call answering & AI conversations on linked lines or per-contact 'AI Speaks' mode, plus voicemail capture, "

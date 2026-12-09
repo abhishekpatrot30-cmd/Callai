@@ -52,6 +52,12 @@ class ResetPasswordConfirmRequest(BaseModel):
 class OnboardingRequest(BaseModel):
     preferred_language: str = Field(default="en", pattern=LANGUAGE_PATTERN)
     preferred_voice: str = Field(default="alloy", max_length=64)
+    phone: Optional[str] = Field(default=None, max_length=32)
+    timezone: Optional[str] = Field(default=None, max_length=64)
+    allow_profile_sharing: Optional[bool] = None
+    allow_contacts_access: Optional[bool] = None
+    allow_ai_call_answering: Optional[bool] = None
+    ai_instructions: Optional[str] = Field(default=None, max_length=1500)
 
 
 class OtpLoginRequest(BaseModel):

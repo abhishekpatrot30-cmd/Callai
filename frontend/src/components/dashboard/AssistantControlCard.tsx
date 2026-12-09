@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   Mic,
   MicOff,
@@ -68,6 +68,7 @@ export default function AssistantControlCard({
   liveSessionMuted,
   onToggleEndLiveCall,
 }: AssistantControlCardProps) {
+  const reduceMotion = useReducedMotion();
   const [selectedLang, setSelectedLang] = useState<SupportedLangOption>("auto");
   const [hasCustomLang, setHasCustomLang] = useState(false);
 
@@ -78,6 +79,7 @@ export default function AssistantControlCard({
   }, [defaultLanguage, hasCustomLang]);
   const [prompt, setPrompt] = useState("");
   const [replyText, setReplyText] = useState<string | null>(null);
+  const [replyLangCode, setReplyLangCode] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
   const [isSending, setIsSending] = useState(false);
@@ -129,6 +131,7 @@ export default function AssistantControlCard({
       const reply = res.assistant_message?.content || "";
       const replyLang = res.assistant_message?.language || resolveBackendLanguage(selectedLang);
       setReplyText(reply);
+      setReplyLangCode(String(replyLang).toUpperCase());
       if (!rawMessage) setPrompt("");
       if (onVoiceSessionStateChange && liveSessionActive) {
         onVoiceSessionStateChange({
@@ -282,9 +285,9 @@ export default function AssistantControlCard({
 
   return (
     <motion.section
-      initial={{ opacity: 0, y: 12 }}
+      initial={reduceMotion ? false : { opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.32, delay: 0.05 }}
+      transition={{ duration: 0.32, delay: reduceMotion ? 0 : 0.05 }}
       className="rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 sm:p-7 shadow-sm hover:border-[#B7F34A]/60 transition-colors space-y-5"
     >
       {/* Top Row: Orb + Assistant Meta + Language Selector */}
@@ -441,8 +444,8 @@ export default function AssistantControlCard({
           <motion.button
             key={chip.label}
             type="button"
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.97 }}
+            whileHover={reduceMotion ? undefined : { y: -1 }}
+            whileTap={reduceMotion ? undefined : { scale: 0.97 }}
             disabled={isSending}
             onClick={() => {
               setPrompt(chip.cmd);
@@ -467,11 +470,19 @@ export default function AssistantControlCard({
 
       {replyText && (
         <motion.div
-          initial={{ opacity: 0, y: 6 }}
+          initial={reduceMotion ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-4 rounded-2xl bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] text-xs sm:text-sm text-[#172017] dark:text-[#F5F7F2] whitespace-pre-wrap leading-relaxed"
+          className="p-4 rounded-2xl bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] text-xs sm:text-sm text-[#172017] dark:text-[#F5F7F2] whitespace-pre-wrap leading-relaxed space-y-1.5"
         >
-          {replyText}
+          {replyLangCode && (
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#566156] dark:text-[#A0A69D]">
+              <span>{assistantName} Reply</span>
+              <span className="px-2 py-0.5 rounded-full bg-[#B7F34A]/20 text-[#2E4606] dark:text-[#B7F34A]">
+                Language: {replyLangCode}
+              </span>
+            </div>
+          )}
+          <div>{replyText}</div>
         </motion.div>
       )}
     </motion.section>

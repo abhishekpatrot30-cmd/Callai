@@ -577,6 +577,7 @@ _INBOUND_GREETINGS_BY_LANG = {
     "te": "నమస్కారం{caller}, నేను {assistant}, ఏఐ సహాయకుడిని మాట్లాడుతున్నాను. చెప్పండి, నేను మీకు ఎలా సహాయం చేయగలను?",
     "ml": "നമസ്കാരം{caller}, ഞാൻ {assistant}, എഐ അസിസ്റ്റന്റാണ് സംസാരിക്കുന്നത്. പറയൂ, ഞാൻ എങ്ങനെ സഹായിക്കാം?",
     "mr": "नमस्कार{caller}, मी {assistant}, एआय सहाय्यक बोलत आहे. सांगा, मी तुमची कशी मदत करू शकतो?",
+    "bn": "নমস্কার{caller}, আমি {assistant}, এআই সহকারী বলছি। বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?",
     "en": "Hello{caller}, I'm {assistant}, the AI assistant. How can I help you today?",
 }
 
@@ -587,6 +588,7 @@ _VM_PROMPTS_BY_LANG = {
     "te": "దయచేసి బీప్ తర్వాత మీ సందేశాన్ని చెప్పండి, నేను దాన్ని భద్రపరుస్తాను.",
     "ml": "ദയവായി ബീപ്പ് ശബ്ദത്തിന് ശേഷം നിങ്ങളുടെ സന്ദേശം പറയൂ, ഞാൻ അത് ഉടൻ സേവ് ചെയ്യാം.",
     "mr": "कृपया बीप नंतर तुमचा संदेश सांगा, मी तो लगेच जतन करेन.",
+    "bn": "অনুগ্রহ করে বিপের পর আপনার বার্তাটি বলুন, আমি তা সংরক্ষণ করব।",
     "en": "Please leave your voice message after the beep and I will save it for them.",
 }
 
@@ -597,6 +599,7 @@ _AI_PICKUP_BY_LANG = {
     "te": "నమస్కారం{caller}! వారు ఇప్పుడు కాల్ ఎత్తలేకపోతున్నారు, కాబట్టి నేను {assistant}, వారి ఏఐ సహాయకుడిని మాట్లాడుతున్నాను. మీరు నాతో మాట్లాడవచ్చు లేదా బీప్ తర్వాత వాయిస్ సందేశం వదలవచ్చు.",
     "ml": "നമസ്കാരം{caller}! അവർക്ക് ഇപ്പോൾ കോൾ എടുക്കാൻ കഴിയുന്നില്ല, അതിനാൽ ഞാൻ {assistant}, അവരുടെ എഐ അസിസ്റ്റന്റ് സംസാരിക്കുന്നു. നിങ്ങൾക്ക് എന്നോട് സംസാരിക്കാം അല്ലെങ്കിൽ ബീപ്പിന് ശേഷം വോയ്‌സ് മെസ്സേജ് ഇടാം.",
     "mr": "नमस्कार{caller}! ते आत्ता कॉल घेऊ शकत नाहीत, म्हणून मी {assistant}, त्यांचा एआय सहाय्यक बोलत आहे. तुम्ही माझ्याशी बोलू शकता किंवा बीपनंतर व्हॉईस मेसेज सोडू शकता.",
+    "bn": "নমস্কার{caller}! তিনি এখন কলটি ধরতে পারছেন না, তাই আমি {assistant}, তাঁর এআই সহকারী বলছি। আপনি আমার সাথে স্বাভাবিকভাবে কথা বলতে পারেন অথবা বিপের পরে ভয়েস মেসেজ রাখতে পারেন।",
     "en": "Hi{caller}! They couldn't pick up right now, so I'm {assistant}, their AI assistant. Feel free to talk with me naturally, or stay on the line to leave a voice message.",
 }
 
@@ -607,6 +610,7 @@ _VOICEMAIL_SAVED_THANKS = {
     "te": "ధన్యవాదాలు, మీ వాయిస్ సందేశం భద్రపరచబడింది. నమస్కారం.",
     "ml": "നന്ദി, നിങ്ങളുടെ വോയ്‌സ് സന്ദേശം സേവ് ചെയ്തിരിക്കുന്നു. നമസ്കാരം.",
     "mr": "धन्यवाद, तुमचा व्हॉइस मेसेज जतन केला आहे. नमस्कार.",
+    "bn": "ধন্যবাদ, আপনার ভয়েস মেসেজটি সংরক্ষণ করা হয়েছে। শুভ বিদায়।",
     "en": "Thank you, your voice message has been saved for them. Goodbye.",
 }
 
@@ -617,6 +621,7 @@ _GOODBYE_CLOSING_BY_LANG = {
     "te": "కాల్ చేసినందుకు ధన్యవాదాలు. నమస్కారం.",
     "ml": "വിളിച്ചതിന് നന്ദി. നമസ്കാരം.",
     "mr": "कॉल केल्याबद्दल धन्यवाद. नमस्कार.",
+    "bn": "কল করার জন্য ধন্যবাদ। ভালো থাকবেন।",
     "en": "Thank you for calling. Goodbye.",
 }
 
@@ -670,6 +675,16 @@ async def telephony_inbound_call(
             )
         )
         route = r_res.scalars().first()
+        if not route:
+            to_digits = _re.sub(r"\D", "", normalized_to)
+            if len(to_digits) >= 7:
+                r_res2 = await db.execute(
+                    select(InboundRoute).where(
+                        InboundRoute.phone_number.ilike(f"%{to_digits[-10:]}"),
+                        InboundRoute.is_active.is_(True),
+                    )
+                )
+                route = r_res2.scalars().first()
 
     if not route:
         xml = '<?xml version="1.0" encoding="UTF-8"?><Response><Say language="en-IN">This CallMate AI inbound number is not currently configured. Goodbye.</Say><Hangup/></Response>'
@@ -1098,6 +1113,7 @@ async def telephony_inbound_gather(
     """Handles multi-turn natural AI voice conversation on an inbound Twilio call."""
     import uuid as _uuid
     from backend.app.models.assistant import Conversation, ConversationMessage, UserPreference
+    from backend.app.models.user import User
     from backend.app.services.ai_service import AIService
     from backend.app.services.memory_service import list_user_memories
     from backend.app.services.notification_service import create_notification
@@ -1126,6 +1142,9 @@ async def telephony_inbound_gather(
         if speech_result
         else (call_log.language or "en")
     )
+    owner_user = (
+        await db.execute(select(User).where(User.id == call_log.user_id))
+    ).scalars().first()
     pref = (
         await db.execute(select(UserPreference).where(UserPreference.user_id == call_log.user_id))
     ).scalars().first()
@@ -1134,7 +1153,38 @@ async def telephony_inbound_gather(
     caller_name = call_log.contact.name if call_log.contact else ""
 
     memories = await list_user_memories(db, call_log.user_id, active_only=True)
-    mem_notes = [f"{m.memory_key}: {m.content}" for m in memories[:5]]
+    mem_notes = []
+    for m in memories[:8]:
+        raw_content = (m.content or "").strip()
+        if raw_content.startswith("{"):
+            try:
+                parsed = json.loads(raw_content)
+                rule_title = parsed.get("ruleName") or m.memory_key
+                rule_instr = parsed.get("aiInstructions") or parsed.get("aiGreeting") or ""
+                if rule_instr:
+                    mem_notes.append(f"{rule_title}: {rule_instr}")
+                continue
+            except Exception:
+                pass
+        mem_notes.append(f"{m.memory_key}: {raw_content}")
+
+    owner_context_parts = []
+    if owner_user:
+        owner_context_parts.append(f"Account Owner: {owner_user.full_name} (Timezone: {owner_user.timezone or 'Asia/Kolkata'}).")
+        if owner_user.allow_profile_sharing and owner_user.email:
+            owner_context_parts.append(f"Owner contact email (share only if caller asks): {owner_user.email}.")
+    if pref and pref.custom_instructions:
+        owner_context_parts.append(f"Owner personal instructions & stored info: {pref.custom_instructions.strip()}")
+    if call_log.contact:
+        c_parts = [f"Saved contact: {call_log.contact.name}"]
+        if call_log.contact.relationship_type:
+            c_parts.append(f"Relationship: {call_log.contact.relationship_type}")
+        if call_log.contact.company:
+            c_parts.append(f"Company: {call_log.contact.company}")
+        if call_log.contact.notes:
+            c_parts.append(f"Contact notes: {call_log.contact.notes}")
+        owner_context_parts.append(" | ".join(c_parts))
+    combined_ai_instructions = " ".join(owner_context_parts).strip() or None
 
     conv_uuid: Optional[_uuid.UUID] = None
     history_turns = []
@@ -1202,7 +1252,7 @@ async def telephony_inbound_gather(
             history_turns=history_turns,
             approved_memories=mem_notes,
             call_purpose=call_log.call_purpose,
-            ai_instructions=(call_log.contact.notes if call_log.contact and call_log.contact.notes else None),
+            ai_instructions=combined_ai_instructions,
             turn_number=turn,
             max_turns=4,
         )
@@ -1262,7 +1312,10 @@ async def telephony_inbound_gather(
     call_log.transcript = (existing_transcript + "\n" + "\n".join(new_lines)).strip()
     call_log.language = effective_lang
     call_log.status = CallStatus.COMPLETED
-    call_log.call_outcome = "HANDOFF" if handoff_requested else "COMPLETED"
+    if handoff_requested:
+        call_log.call_outcome = "HANDOFF"
+    elif (call_log.call_outcome or "").upper() != "AI_AUTO_ANSWERED":
+        call_log.call_outcome = "COMPLETED"
     call_log.ai_provider_used = ai_res.get("ai_provider")
     call_log.ended_at = datetime.now(timezone.utc)
     if call_log.started_at:

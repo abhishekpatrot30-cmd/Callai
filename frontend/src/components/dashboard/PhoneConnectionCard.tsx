@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion } from "framer-motion";
+import Link from "next/link";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   Phone,
   Smartphone,
@@ -41,6 +42,7 @@ export default function PhoneConnectionCard({
   onQuickLinkLine,
   onSaveRoute,
 }: PhoneConnectionCardProps) {
+  const reduceMotion = useReducedMotion();
   const [setupOpen, setSetupOpen] = useState(false);
   const [phoneNum, setPhoneNum] = useState(primaryRoute?.phone_number || "");
   const [handoffNum, setHandoffNum] = useState(primaryRoute?.handoff_phone_number || userPhone || "");
@@ -100,9 +102,9 @@ export default function PhoneConnectionCard({
   return (
     <motion.section
       id="phone-connection"
-      initial={{ opacity: 0, y: 12 }}
+      initial={reduceMotion ? false : { opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, delay: 0.14 }}
+      transition={{ duration: 0.3, delay: reduceMotion ? 0 : 0.14 }}
       className="rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 space-y-4 scroll-mt-20"
     >
       <div className="flex items-center justify-between gap-2">
@@ -209,6 +211,12 @@ export default function PhoneConnectionCard({
           <Settings2 className="w-3.5 h-3.5" />
           <span>{primaryRoute ? "Manage Phone Setup" : "Setup Phone Connection"}</span>
         </button>
+        <Link
+          href="/call-manager?tab=numbers"
+          className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded-xl text-xs font-bold border border-[#DCE4D5] dark:border-[#262C26] bg-[#F6F8F4] dark:bg-[#111411] text-[#172017] dark:text-[#F5F7F2] hover:border-[#B7F34A] transition-colors"
+        >
+          <span>SIM Forwarding</span>
+        </Link>
       </div>
 
       {/* Setup Modal */}

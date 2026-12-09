@@ -9,6 +9,10 @@ import {
   Bot,
   PhoneCall,
   ShieldAlert,
+  ShieldCheck,
+  Briefcase,
+  SlidersHorizontal,
+  Sparkles,
   Users,
   History,
   Bell,
@@ -64,15 +68,19 @@ export default function Sidebar({
   const primaryItems: SidebarNavItem[] = [
     { id: "overview", label: "Overview", href: "/dashboard", icon: LayoutGrid },
     { id: "assistant", label: "AI Assistant", href: "/assistant", icon: Bot },
-    { id: "call-manager", label: "Call Manager", href: "/calls", icon: PhoneCall },
-    { id: "call-rules", label: "Call Rules", href: "/dashboard#quick-call-rules", icon: ShieldAlert },
+    { id: "ai-call-manager", label: "AI Call Manager", href: "/call-manager", icon: SlidersHorizontal },
+    { id: "call-rules", label: "Call Rules", href: "/call-manager?tab=rules", icon: ShieldAlert },
+    { id: "everyday-calls", label: "Everyday Calls", href: "/call-manager?tab=everyday", icon: ShieldCheck },
+    { id: "business-assistant", label: "Business Assistant", href: "/call-manager?tab=business", icon: Briefcase },
     { id: "contacts", label: "Contacts", href: "/contacts", icon: Users },
     { id: "history", label: "Call History", href: "/history", icon: History },
+    { id: "ai-training", label: "AI Training", href: "/call-manager?tab=training", icon: Sparkles },
     { id: "notifications", label: "Notifications", href: "/notifications", icon: Bell, badge: unreadCount },
     { id: "settings", label: "Settings", href: "/settings", icon: Settings },
   ];
 
   const workspaceTools: SidebarNavItem[] = [
+    { id: "calls-dialer", label: "Call Dialer", href: "/calls", icon: PhoneCall },
     { id: "incoming-calls", label: "Incoming Calls", href: "/incoming-calls", icon: PhoneIncoming },
     { id: "voicemail", label: "Voicemail", href: "/voicemail", icon: Voicemail },
     { id: "schedules", label: "Schedule Call", href: "/schedules", icon: Calendar },
@@ -89,8 +97,8 @@ export default function Sidebar({
         target.scrollIntoView({ behavior: "smooth", block: "start" });
       }
       onSelectSection?.(item.id);
-    } else if (item.id === "overview") {
-      onSelectSection?.("overview");
+    } else {
+      onSelectSection?.(item.id);
     }
     onCloseMobile();
   };

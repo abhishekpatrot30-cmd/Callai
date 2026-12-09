@@ -401,6 +401,7 @@ export default function ProfilePage() {
                     <option value="te">తెలుగు (Telugu)</option>
                     <option value="ml">മലയാളം (Malayalam)</option>
                     <option value="mr">मराठी (Marathi)</option>
+                    <option value="bn">বাংলা (Bengali)</option>
                   </select>
                 </div>
 

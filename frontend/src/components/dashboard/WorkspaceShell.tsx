@@ -16,7 +16,8 @@ function getWorkspaceTitle(pathname: string): string {
   if (pathname.startsWith("/voicemail")) return "Voicemail";
   if (pathname.startsWith("/outgoing-calls")) return "Outgoing Calls";
   if (pathname.startsWith("/upcoming-calls")) return "Upcoming & Missed Calls";
-  if (pathname.startsWith("/calls")) return "Call Manager";
+  if (pathname.startsWith("/call-manager")) return "AI Call Manager";
+  if (pathname.startsWith("/calls")) return "Call Dialer";
   if (pathname.startsWith("/contacts")) return "Contacts";
   if (pathname.startsWith("/history")) return "Call History";
   if (pathname.startsWith("/schedules")) return "Schedule Call";
@@ -54,7 +55,7 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
       setUnreadCount(notifRes?.unread_count || 0);
       const providers = aiCapRes?.providers || [];
       const healthy = providers.some((p: any) => p.configured && p.healthy);
-      setAiState(healthy || providers.length > 0 ? "ready" : "offline");
+      setAiState(healthy ? "ready" : "offline");
     } catch {
       // Keep non-blocking workspace shell resilient
     }
@@ -73,16 +74,25 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
     const pollIncoming = async () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       try {
-        const latest = await api.listCallHistory({ limit: 8 });
+        const latest = await api.listCallHistory({ limit: 5 });
         if (Array.isArray(latest)) {
-          setRecentCalls(latest);
+          setRecentCalls((prev) => {
+            if (
+              prev.length === latest.length &&
+              prev[0]?.id === latest[0]?.id &&
+              prev[0]?.status === latest[0]?.status
+            ) {
+              return prev;
+            }
+            return latest;
+          });
         }
       } catch {
         // Non-blocking polling fallback
       }
     };
     pollIncoming();
-    const timer = setInterval(pollIncoming, 3000);
+    const timer = setInterval(pollIncoming, 15000);
     return () => clearInterval(timer);
   }, [user]);
 

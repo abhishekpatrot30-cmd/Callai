@@ -71,6 +71,7 @@ export default function StatisticsCard({
   trend = [],
   isLoading = false,
 }: StatisticsCardProps) {
+  const reduceMotion = useReducedMotion();
   const [isChartMounted, setIsChartMounted] = useState(false);
 
   useEffect(() => {
@@ -119,10 +120,10 @@ export default function StatisticsCard({
           return (
             <motion.div
               key={c.label}
-              initial={{ opacity: 0, y: 12 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, delay: 0.06 + idx * 0.05 }}
-              whileHover={{ y: -3, scale: 1.01 }}
+              transition={{ duration: 0.25, delay: reduceMotion ? 0 : 0.06 + idx * 0.05 }}
+              whileHover={reduceMotion ? undefined : { y: -3, scale: 1.01 }}
               className="group relative overflow-hidden rounded-2xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] hover:border-[#B7F34A]/80 hover:shadow-md p-4 sm:p-5 transition-all"
             >
               <div

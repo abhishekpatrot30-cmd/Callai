@@ -9,6 +9,7 @@ import WorkspaceShell from "@/components/dashboard/WorkspaceShell";
 
 const WORKSPACE_PREFIXES = [
   "/assistant",
+  "/call-manager",
   "/calls",
   "/incoming-calls",
   "/voicemail",

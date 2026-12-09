@@ -892,6 +892,170 @@ async def test_telephony_async_client_sends_valid_async_form_requests(monkeypatc
     assert len(captured) == 2
 
 
+@pytest.mark.asyncio
+async def test_bengali_language_supported_in_preferences_and_assistant(client: AsyncClient, db_session):
+    import uuid as _u
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+
+    rate_limiter.reset()
+    uniq = _u.uuid4().hex[:6]
+    email = f"bengali.{uniq}@example.com"
+    user = User(
+        email=email,
+        phone=f"+919700{int(uniq, 16) % 1000000:06d}",
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Bengali User",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+        email_verified=True,
+        phone_verified=True,
+    )
+    db_session.add(user)
+    await db_session.commit()
+
+    login_res = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "StrongPassword123!"},
+    )
+    assert login_res.status_code == 200, login_res.text
+    hdr = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    pref_res = await client.put(
+        "/api/v1/assistant/preferences",
+        headers=hdr,
+        json={"preferred_language": "bn"},
+    )
+    assert pref_res.status_code == 200, pref_res.text
+    assert pref_res.json()["preferred_language"] == "bn"
+
+    cmd_res = await client.post(
+        "/api/v1/assistant/command",
+        headers=hdr,
+        json={"message": "নমস্কার কেমন আছেন?", "language": "bn"},
+    )
+    assert cmd_res.status_code == 200, cmd_res.text
+    assert cmd_res.json()["assistant_message"]["language"] == "bn"
+
+
+@pytest.mark.asyncio
+async def test_onboarding_permissions_and_unanswered_incoming_ai_interaction(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    import re
+    import uuid as _u
+    from sqlalchemy import select
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.consent import ConsentRecord
+    from backend.app.models.user import User, UserRole, UserStatus
+
+    rate_limiter.reset()
+    uniq = _u.uuid4().hex[:6]
+    d1 = f"{int(uniq, 16) % 1000000:06d}"
+    owner_phone = f"+919722{d1}"
+    caller_phone = f"+919822{d1}"
+    owner_email = f"onboard.owner.{uniq}@example.com"
+
+    user = User(
+        email=owner_email,
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Priya Sharma",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+        email_verified=True,
+        onboarding_completed=False,
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    login_res = await client.post(
+        "/api/v1/auth/login",
+        json={"email": owner_email, "password": "StrongPassword123!"},
+    )
+    assert login_res.status_code == 200, login_res.text
+    hdr = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+    onb_res = await client.post(
+        "/api/v1/auth/onboarding",
+        headers=hdr,
+        json={
+            "preferred_language": "en",
+            "preferred_voice": "alloy",
+            "phone": owner_phone,
+            "timezone": "Asia/Kolkata",
+            "allow_profile_sharing": True,
+            "allow_contacts_access": True,
+            "allow_ai_call_answering": True,
+            "ai_instructions": "I am Dr. Priya Sharma. Collect caller appointment requests when I cannot pick up.",
+        },
+    )
+    assert onb_res.status_code == 200, onb_res.text
+    onb_user = onb_res.json()["user"]
+    assert onb_user["onboarding_completed"] is True
+    assert onb_user["allow_profile_sharing"] is True
+    assert onb_user["phone"] == owner_phone
+
+    # Verify consent records were persisted
+    consents = (
+        await db_session.execute(select(ConsentRecord).where(ConsentRecord.user_id == user.id))
+    ).scalars().all()
+    assert {c.consent_type for c in consents} >= {"AI_INCOMING_ANSWERING", "CONTACTS_PERSONALIZATION"}
+
+    # Add a saved contact
+    c_res = await client.post(
+        "/api/v1/contacts",
+        headers=hdr,
+        json={
+            "name": "Rahul Verma",
+            "phone": caller_phone,
+            "notes": "Follow up regarding Tuesday consultation",
+            "relationship_type": "client",
+        },
+    )
+    assert c_res.status_code in (200, 201), c_res.text
+
+    # Incoming call arrives on user's linked number
+    inc_res = await client.post(
+        "/api/v1/webhooks/telephony/inbound",
+        data={"To": owner_phone, "From": caller_phone, "CallSid": f"CA_{uniq}"},
+    )
+    assert inc_res.status_code == 200, inc_res.text
+    assert "<Dial" in inc_res.text
+    m = re.search(r"call_log_id=(\d+)&amp;conversation_id=([0-9a-f-]+)", inc_res.text)
+    assert m, f"Expected dial-result callback params in TwiML: {inc_res.text}"
+    call_log_id = int(m.group(1))
+    conv_id = m.group(2)
+
+    # User does NOT answer -> Twilio invokes dial-result with no-answer -> AI automatically picks up!
+    dial_res = await client.post(
+        f"/api/v1/webhooks/telephony/inbound/dial-result?call_log_id={call_log_id}&conversation_id={conv_id}",
+        data={"DialCallStatus": "no-answer", "DialCallDuration": "0"},
+    )
+    assert dial_res.status_code == 200, dial_res.text
+    assert "<Gather" in dial_res.text
+    assert "CallMate" in dial_res.text
+
+    # Caller speaks to AI -> AI responds interactively and keeps AI_AUTO_ANSWERED outcome
+    gather_res = await client.post(
+        f"/api/v1/webhooks/telephony/inbound/gather?call_log_id={call_log_id}&conversation_id={conv_id}&turn=1",
+        data={"SpeechResult": "Hello, I want to book an appointment for tomorrow at 4 PM."},
+    )
+    assert gather_res.status_code == 200, gather_res.text
+    assert "<Say" in gather_res.text
+
+    hist_res = await client.get("/api/v1/calls/history?limit=10", headers=hdr)
+    assert hist_res.status_code == 200
+    matched_logs = [item for item in hist_res.json() if item["id"] == call_log_id]
+    assert len(matched_logs) == 1
+    assert matched_logs[0]["call_outcome"] == "AI_AUTO_ANSWERED"
+    assert "appointment" in (matched_logs[0]["transcript"] or "").lower()
+
+
+
 
 
 

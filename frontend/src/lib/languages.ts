@@ -1,4 +1,4 @@
-export type SupportedLanguageCode = "en" | "hi" | "kn" | "ta" | "te" | "ml" | "mr";
+export type SupportedLanguageCode = "en" | "hi" | "kn" | "ta" | "te" | "ml" | "mr" | "bn";
 export type AssistantLanguageOption = "auto" | SupportedLanguageCode;
 
 export interface LanguageMeta {
@@ -17,6 +17,7 @@ export const SUPPORTED_LANGUAGES: LanguageMeta[] = [
   { code: "te", name: "Telugu", nativeLabel: "తెలుగు", displayLabel: "Telugu (తెలుగు)", speechLocale: "te-IN" },
   { code: "ml", name: "Malayalam", nativeLabel: "മലയാളം", displayLabel: "Malayalam (മലയാളം)", speechLocale: "ml-IN" },
   { code: "mr", name: "Marathi", nativeLabel: "मराठी", displayLabel: "Marathi (मराठी)", speechLocale: "mr-IN" },
+  { code: "bn", name: "Bengali", nativeLabel: "বাংলা", displayLabel: "Bengali (বাংলা)", speechLocale: "bn-IN" },
 ];
 
 export const ASSISTANT_LANGUAGE_OPTIONS: { code: AssistantLanguageOption; label: string; speechLocale: string }[] = [
@@ -48,6 +49,7 @@ export function detectClientLanguage(text: string, fallback: SupportedLanguageCo
   if (/[\u0B80-\u0BFF]/.test(raw)) return "ta";
   if (/[\u0C00-\u0C7F]/.test(raw)) return "te";
   if (/[\u0D00-\u0D7F]/.test(raw)) return "ml";
+  if (/[\u0980-\u09FF]/.test(raw)) return "bn";
   if (/[\u0900-\u097F]/.test(raw)) {
     if (/(मराठी|तुम्ही|कसे|आहे|नाही|मला|माझे|काय|सांगा|उद्या|नमस्कार|ळ)/.test(raw)) return "mr";
     return "hi";
@@ -57,6 +59,7 @@ export function detectClientLanguage(text: string, fallback: SupportedLanguageCo
   if (/\b(telugu|ela unnaru|cheppandi)\b/.test(lower)) return "te";
   if (/\b(malayalam|sukhamano|nanni)\b/.test(lower)) return "ml";
   if (/\b(marathi|kasa ahes|tumhi kase)\b/.test(lower)) return "mr";
+  if (/\b(bengali|bangla|nomoshkar|kemon acho)\b/.test(lower)) return "bn";
   if (/\b(kannada|namaskara|hegiddira)\b/.test(lower)) return "kn";
   if (/\b(hindi|namaste|kaise ho)\b/.test(lower)) return "hi";
   if (/\b(english|in english)\b/.test(lower)) return "en";

@@ -39,13 +39,28 @@ interface DashboardLayoutProps {
 function resolveActiveSidebarId(pathname: string, manualSection: string | null): string {
   if (pathname === "/dashboard" && manualSection) return manualSection;
   if (pathname === "/dashboard") return "overview";
+  if (pathname.startsWith("/call-manager")) {
+    if (
+      manualSection &&
+      [
+        "ai-call-manager",
+        "call-rules",
+        "everyday-calls",
+        "business-assistant",
+        "ai-training",
+      ].includes(manualSection)
+    ) {
+      return manualSection;
+    }
+    return "ai-call-manager";
+  }
   if (pathname.startsWith("/assistant") || pathname.startsWith("/conversations")) return "assistant";
   if (pathname.startsWith("/incoming-calls")) return "incoming-calls";
   if (pathname.startsWith("/voicemail")) return "voicemail";
   if (pathname.startsWith("/schedules")) return "schedules";
   if (pathname.startsWith("/automations")) return "automations";
   if (pathname.startsWith("/calls") || pathname.startsWith("/outgoing-calls") || pathname.startsWith("/upcoming-calls")) {
-    return "call-manager";
+    return "calls-dialer";
   }
   if (pathname.startsWith("/contacts")) return "contacts";
   if (pathname.startsWith("/history")) return "history";
@@ -88,10 +103,11 @@ export default function DashboardLayout({
     { label: "Overview", href: "/dashboard", icon: LayoutGrid, active: pathname === "/dashboard" },
     { label: "Assistant", href: "/assistant", icon: Bot, active: pathname.startsWith("/assistant") },
     {
-      label: "Calls",
-      href: "/calls",
+      label: "AI Calls",
+      href: "/call-manager",
       icon: PhoneCall,
       active:
+        pathname.startsWith("/call-manager") ||
         pathname.startsWith("/calls") ||
         pathname.startsWith("/incoming-calls") ||
         pathname.startsWith("/outgoing-calls"),

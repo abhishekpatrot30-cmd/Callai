@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion } from "framer-motion";
+import Link from "next/link";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   Clock,
   Car,
@@ -78,7 +79,7 @@ export const QUICK_RULE_PRESETS: RulePreset[] = [
     memoryKey: "rule:greet",
     title: "Greet my callers",
     description: "Welcome callers warmly in their preferred language.",
-    defaultInstruction: "Greet every caller warmly by name when known, match their language (English, Hindi, or Kannada), and assist helpfully.",
+    defaultInstruction: "Greet every caller warmly by name when known, match their language (English, Kannada, Hindi, Tamil, Telugu, Malayalam, Marathi, or Bengali), and assist helpfully.",
     category: "instruction",
     icon: Smile,
   },
@@ -99,11 +100,38 @@ interface QuickRuleCardProps {
   onSaveRuleInstruction: (preset: RulePreset, instructionText: string, existing?: AssistantMemory) => Promise<void>;
 }
 
+function extractRuleDisplayText(rawContent?: string | null): string {
+  if (!rawContent) return "";
+  const trimmed = rawContent.trim();
+  if (!trimmed.startsWith("{")) return rawContent;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return String(parsed?.aiInstructions || parsed?.aiGreeting || parsed?.triggerCondition || rawContent);
+  } catch {
+    return rawContent;
+  }
+}
+
+function mergeRuleInstruction(existingContent: string | undefined, nextInstruction: string): string {
+  const trimmed = (existingContent || "").trim();
+  if (!trimmed.startsWith("{")) return nextInstruction;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") {
+      return JSON.stringify({ ...parsed, aiInstructions: nextInstruction }).slice(0, 1980);
+    }
+  } catch {
+    // fallback to plain instruction
+  }
+  return nextInstruction;
+}
+
 export default function QuickRuleCard({
   memories,
   onToggleRule,
   onSaveRuleInstruction,
 }: QuickRuleCardProps) {
+  const reduceMotion = useReducedMotion();
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [editingPreset, setEditingPreset] = useState<RulePreset | null>(null);
   const [draftText, setDraftText] = useState("");
@@ -116,7 +144,7 @@ export default function QuickRuleCard({
   const openConfigure = (preset: RulePreset, existing?: AssistantMemory) => {
     setRuleError(null);
     setEditingPreset(preset);
-    setDraftText(existing?.content || preset.defaultInstruction);
+    setDraftText(extractRuleDisplayText(existing?.content) || preset.defaultInstruction);
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -126,7 +154,8 @@ export default function QuickRuleCard({
     setIsSavingConfig(true);
     try {
       const existing = findMemory(editingPreset);
-      await onSaveRuleInstruction(editingPreset, draftText.trim(), existing);
+      const payloadText = mergeRuleInstruction(existing?.content, draftText.trim());
+      await onSaveRuleInstruction(editingPreset, payloadText, existing);
       setEditingPreset(null);
     } catch (err: any) {
       setRuleError(err?.message || "Could not save rule instruction.");
@@ -148,6 +177,12 @@ export default function QuickRuleCard({
             Control how CallMate AI handles callers in every situation ({activeCount} active)
           </p>
         </div>
+        <Link
+          href="/call-manager?tab=rules"
+          className="text-xs font-extrabold text-[#2E4606] dark:text-[#B7F34A] hover:underline"
+        >
+          Manage All 15 Rules →
+        </Link>
       </div>
 
       {ruleError && (
@@ -166,14 +201,17 @@ export default function QuickRuleCard({
           const isActive = Boolean(memory?.is_active);
           const isBusy = busySlug === preset.slug;
 
+          const displayDescription =
+            extractRuleDisplayText(memory?.content) || preset.description;
+
           return (
             <motion.div
               key={preset.slug}
-              initial={{ opacity: 0, y: 12 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.24, delay: 0.04 * idx }}
-              whileHover={{ y: -3 }}
-              whileTap={{ scale: 0.99 }}
+              transition={{ duration: 0.24, delay: reduceMotion ? 0 : 0.04 * idx }}
+              whileHover={reduceMotion ? undefined : { y: -3 }}
+              whileTap={reduceMotion ? undefined : { scale: 0.99 }}
               className={`rounded-2xl p-4 border transition-all flex flex-col justify-between gap-4 ${
                 isActive
                   ? "bg-white dark:bg-[#191D19] border-[#9BD62F] dark:border-[#B7F34A]/65 shadow-sm"
@@ -183,7 +221,7 @@ export default function QuickRuleCard({
               <div className="space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="relative">
-                    {isActive && (
+                    {isActive && !reduceMotion && (
                       <span
                         aria-hidden="true"
                         className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#B7F34A] animate-ping opacity-75"
@@ -236,8 +274,8 @@ export default function QuickRuleCard({
                   <h4 className="text-sm font-bold text-[#172017] dark:text-[#F5F7F2]">
                     {preset.title}
                   </h4>
-                  <p className="text-[11px] text-[#566156] dark:text-[#A0A69D] mt-0.5 leading-relaxed">
-                    {memory?.content || preset.description}
+                  <p className="text-[11px] text-[#566156] dark:text-[#A0A69D] mt-0.5 leading-relaxed line-clamp-3">
+                    {displayDescription}
                   </p>
                 </div>
               </div>
@@ -286,22 +324,30 @@ export default function QuickRuleCard({
                   className="w-full px-3.5 py-2.5 rounded-xl text-xs bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] text-[#172017] dark:text-[#F5F7F2] focus:outline-none focus:border-[#B7F34A]"
                 />
               </div>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingPreset(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-[#566156] dark:text-[#A0A69D]"
+              <div className="flex items-center justify-between gap-2">
+                <Link
+                  href="/call-manager?tab=rules"
+                  className="text-xs font-bold text-[#2E4606] dark:text-[#B7F34A] hover:underline"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingConfig}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#B7F34A] text-[#090B0A] hover:brightness-95"
-                >
-                  {isSavingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  <span>Save & Enable</span>
-                </button>
+                  Open Full Rule Editor →
+                </Link>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPreset(null)}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-[#566156] dark:text-[#A0A69D]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingConfig}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#B7F34A] text-[#090B0A] hover:brightness-95"
+                  >
+                    {isSavingConfig ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>Save & Enable</span>
+                  </button>
+                </div>
               </div>
             </form>
           </div>

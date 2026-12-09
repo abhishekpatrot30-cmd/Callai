@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   PhoneIncoming,
   PhoneOutgoing,
@@ -27,6 +27,7 @@ export default function RecentCalls({
   isLoading = false,
   onViewDetails,
 }: RecentCallsProps) {
+  const reduceMotion = useReducedMotion();
   const formatDuration = (sec?: number) => {
     const s = Math.max(0, Math.round(sec || 0));
     if (s < 60) return `${s}s`;
@@ -65,9 +66,9 @@ export default function RecentCalls({
 
   return (
     <motion.section
-      initial={{ opacity: 0, y: 12 }}
+      initial={reduceMotion ? false : { opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, delay: 0.16 }}
+      transition={{ duration: 0.3, delay: reduceMotion ? 0 : 0.16 }}
       className="rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 space-y-4"
     >
       <div className="flex items-center justify-between gap-2">
@@ -118,10 +119,10 @@ export default function RecentCalls({
             return (
               <motion.div
                 key={call.id}
-                initial={{ opacity: 0, x: -8 }}
+                initial={reduceMotion ? false : { opacity: 0, x: -8 }}
                 animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.2, delay: idx * 0.04 }}
-                whileHover={{ x: 3 }}
+                transition={{ duration: 0.2, delay: reduceMotion ? 0 : idx * 0.04 }}
+                whileHover={reduceMotion ? undefined : { x: 3 }}
                 className="p-3.5 rounded-2xl bg-[#F6F8F4] dark:bg-[#111411] border border-[#DCE4D5] dark:border-[#262C26] hover:border-[#B7F34A]/60 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="flex items-start gap-3 min-w-0">

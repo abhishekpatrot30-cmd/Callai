@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { motion } from "framer-motion";
+import React, { useEffect, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { CheckCircle2, Clock, RefreshCw, Shield, UserPlus, Loader2 } from "lucide-react";
 import type { InboundRoute } from "@/types/assistant";
 
@@ -36,9 +36,15 @@ export default function WelcomeSection({
   isRefreshing,
   onQuickAddContact,
 }: WelcomeSectionProps) {
-  const hour = new Date().getHours();
-  const greeting =
-    hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!";
+  const reduceMotion = useReducedMotion();
+  const [greeting, setGreeting] = useState("Good morning!");
+
+  useEffect(() => {
+    const hour = new Date().getHours();
+    setGreeting(
+      hour < 12 ? "Good morning!" : hour < 17 ? "Good afternoon!" : "Good evening!"
+    );
+  }, []);
 
   const currentMode: "AI_AFTER_RING" | "ALWAYS_AI" | "VOICEMAIL_ONLY" | "PAUSED" =
     !primaryRoute || !primaryRoute.is_active
@@ -57,17 +63,19 @@ export default function WelcomeSection({
 
   return (
     <motion.section
-      initial={{ opacity: 0, y: 10 }}
+      initial={reduceMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28 }}
       className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
     >
-      <motion.div
-        aria-hidden="true"
-        animate={{ opacity: [0.35, 0.7, 0.35], scale: [1, 1.06, 1] }}
-        transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
-        className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-[#B7F34A]/15 blur-2xl"
-      />
+      {!reduceMotion && (
+        <motion.div
+          aria-hidden="true"
+          animate={{ opacity: [0.35, 0.7, 0.35], scale: [1, 1.06, 1] }}
+          transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
+          className="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-[#B7F34A]/15 blur-2xl"
+        />
+      )}
       <div className="relative z-10 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-[#172017] dark:text-[#F5F7F2] tracking-tight">

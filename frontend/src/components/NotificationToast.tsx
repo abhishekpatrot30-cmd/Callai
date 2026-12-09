@@ -33,6 +33,7 @@ export default function NotificationToast() {
 
     const pollRecentCalls = async () => {
       if (!getStoredToken()) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       try {
         const history = await api.listCallHistory({ limit: 3 });
         if (!history || history.length === 0) return;

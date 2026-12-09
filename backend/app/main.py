@@ -143,7 +143,16 @@ async def global_exception_handler(request, exc: Exception):
     )
 
 # CORS Middleware
-cors_origins = list(dict.fromkeys([*settings.BACKEND_CORS_ORIGINS, settings.FRONTEND_URL]))
+_extra_origins = [
+    o.rstrip("/")
+    for o in (
+        *settings.BACKEND_CORS_ORIGINS,
+        settings.FRONTEND_URL,
+        os.getenv("RENDER_EXTERNAL_URL", ""),
+    )
+    if o and o.strip()
+]
+cors_origins = list(dict.fromkeys(_extra_origins))
 _dev_local_origin_regex = (
     r"^https?://(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
 )

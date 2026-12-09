@@ -87,7 +87,11 @@ async function main() {
   }
 
   const nextBin = path.join(frontendDir, "node_modules", "next", "dist", "bin", "next");
-  const nextArgs = [nextBin, "dev", "--turbopack", "-p", String(targetPort)];
+  // Avoid Windows Next.js 15 Turbopack _buildManifest.js.tmp ENOENT race; allow opt-in via NEXT_USE_TURBOPACK=1
+  const useTurbopack = process.platform !== "win32" || process.env.NEXT_USE_TURBOPACK === "1";
+  const nextArgs = useTurbopack
+    ? [nextBin, "dev", "--turbopack", "-p", String(targetPort)]
+    : [nextBin, "dev", "-p", String(targetPort)];
   const childEnv = { ...process.env };
 
   if (useHttps) {

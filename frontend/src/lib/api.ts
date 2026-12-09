@@ -263,7 +263,16 @@ export const api = {
     request<any>("/auth/forgot-password", { method: "POST", body: JSON.stringify(data) }),
   resetPasswordConfirm: (data: { identifier: string; code: string; new_password: string }) =>
     request<any>("/auth/reset-password", { method: "POST", body: JSON.stringify(data) }),
-  completeOnboarding: (data: { preferred_language: string; preferred_voice: string }) =>
+  completeOnboarding: (data: {
+    preferred_language: string;
+    preferred_voice: string;
+    phone?: string;
+    timezone?: string;
+    allow_profile_sharing?: boolean;
+    allow_contacts_access?: boolean;
+    allow_ai_call_answering?: boolean;
+    ai_instructions?: string;
+  }) =>
     request<any>("/auth/onboarding", { method: "POST", body: JSON.stringify(data) }),
   logout: () => request<any>("/auth/logout", { method: "POST" }),
 

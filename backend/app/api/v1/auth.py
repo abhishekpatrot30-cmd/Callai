@@ -42,7 +42,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _ensure_user_phone_route(db: AsyncSession, user: User) -> None:
+async def _ensure_user_phone_route(
+    db: AsyncSession,
+    user: User,
+    *,
+    is_active_override: Optional[bool] = None,
+) -> None:
     """Automatically connects the authenticated user's personal phone line for inbound call handling & live display."""
     if not user.phone:
         return
@@ -51,13 +56,22 @@ async def _ensure_user_phone_route(db: AsyncSession, user: User) -> None:
         from backend.app.schemas.contact import normalize_phone_number
         from backend.app.core.languages import normalize_language_code
 
+        norm_phone = normalize_phone_number(user.phone)
         existing = (
             await db.execute(select(InboundRoute).where(InboundRoute.user_id == user.id))
         ).scalars().first()
         if existing:
+            changed = False
+            if not existing.handoff_phone_number:
+                existing.handoff_phone_number = norm_phone
+                changed = True
+            if is_active_override is not None and existing.is_active != is_active_override:
+                existing.is_active = is_active_override
+                changed = True
+            if changed:
+                await db.commit()
             return
 
-        norm_phone = normalize_phone_number(user.phone)
         taken = (
             await db.execute(select(InboundRoute).where(InboundRoute.phone_number == norm_phone))
         ).scalars().first()
@@ -74,7 +88,7 @@ async def _ensure_user_phone_route(db: AsyncSession, user: User) -> None:
             voicemail_enabled=True,
             enable_recording=False,
             ai_disclosure_enabled=True,
-            is_active=True,
+            is_active=True if is_active_override is None else bool(is_active_override),
         )
         db.add(route)
         await db.commit()
@@ -657,15 +671,98 @@ async def reset_password_confirm(payload: ResetPasswordConfirmRequest, db: Async
 @router.post("/onboarding")
 async def complete_onboarding(
     payload: OnboardingRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
+    from backend.app.models.assistant import UserPreference
+    from backend.app.models.consent import ConsentRecord
+
     current_user.preferred_language = payload.preferred_language
     current_user.preferred_voice = payload.preferred_voice
     current_user.onboarding_completed = True
+
+    if payload.allow_profile_sharing is not None:
+        current_user.allow_profile_sharing = payload.allow_profile_sharing
+
+    if payload.timezone and payload.timezone.strip():
+        tz_clean = payload.timezone.strip()
+        current_user.timezone = (
+            "Asia/Kolkata"
+            if tz_clean.upper() in ("IST", "INDIA STANDARD TIME", "INDIA STANDARD TIME (IST)")
+            else tz_clean
+        )
+
+    if payload.phone and payload.phone.strip():
+        norm_phone = normalize_phone(payload.phone)
+        if norm_phone:
+            conflict = (
+                await db.execute(
+                    select(User).where(User.phone == norm_phone, User.id != current_user.id)
+                )
+            ).scalars().first()
+            if conflict:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This phone number is already linked to another CallMate AI account.",
+                )
+            current_user.phone = norm_phone
+
+    pref = (
+        await db.execute(select(UserPreference).where(UserPreference.user_id == current_user.id))
+    ).scalars().first()
+    if not pref:
+        pref = UserPreference(
+            user_id=current_user.id,
+            assistant_name="CallMate",
+            preferred_language=payload.preferred_language,
+            preferred_voice=payload.preferred_voice,
+            timezone=current_user.timezone or "Asia/Kolkata",
+            custom_instructions=(payload.ai_instructions or "").strip() or None,
+        )
+        db.add(pref)
+    else:
+        pref.preferred_language = payload.preferred_language
+        pref.preferred_voice = payload.preferred_voice
+        if payload.timezone:
+            pref.timezone = current_user.timezone or pref.timezone
+        if payload.ai_instructions is not None:
+            pref.custom_instructions = payload.ai_instructions.strip() or None
+
+    consent_phone = current_user.phone or current_user.email
+    client_ip = request.client.host if request.client else None
+    for flag, ctype, note in (
+        (
+            payload.allow_ai_call_answering,
+            "AI_INCOMING_ANSWERING",
+            "User granted permission during onboarding for CallMate AI to answer unanswered incoming calls.",
+        ),
+        (
+            payload.allow_contacts_access,
+            "CONTACTS_PERSONALIZATION",
+            "User granted permission during onboarding to store and use contacts for personalized AI call handling.",
+        ),
+    ):
+        if flag is not None and consent_phone:
+            db.add(
+                ConsentRecord(
+                    user_id=current_user.id,
+                    phone_number=consent_phone[:32],
+                    consent_type=ctype,
+                    status="GRANTED" if flag else "REVOKED",
+                    consent_channel="WEB_PORTAL",
+                    ip_address=client_ip,
+                    proof_notes=note,
+                )
+            )
+
     await db.commit()
     await db.refresh(current_user)
-    await _ensure_user_phone_route(db, current_user)
+    await _ensure_user_phone_route(
+        db,
+        current_user,
+        is_active_override=payload.allow_ai_call_answering,
+    )
 
     await AuditService.log_action(
         db=db,
@@ -674,7 +771,11 @@ async def complete_onboarding(
         actor_email=current_user.email,
         target_type="USER",
         target_id=str(current_user.id),
-        details=f"User completed onboarding with language={payload.preferred_language}, voice={payload.preferred_voice}"
+        details=(
+            f"User completed onboarding with language={payload.preferred_language}, "
+            f"voice={payload.preferred_voice}, profile_sharing={current_user.allow_profile_sharing}, "
+            f"ai_answering={payload.allow_ai_call_answering}"
+        ),
     )
 
     return {

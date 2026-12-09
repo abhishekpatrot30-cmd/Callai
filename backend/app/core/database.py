@@ -8,11 +8,16 @@ from backend.app.core.config import settings
 logger = logging.getLogger(__name__)
 
 _is_sqlite_url = "sqlite" in settings.DATABASE_URL
+_engine_kwargs = (
+    {"connect_args": {"check_same_thread": False, "timeout": 15}}
+    if _is_sqlite_url
+    else {"pool_pre_ping": True, "pool_recycle": 300}
+)
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
     future=True,
-    connect_args={"check_same_thread": False, "timeout": 15} if _is_sqlite_url else {},
+    **_engine_kwargs,
 )
 
 if _is_sqlite_url:
@@ -177,4 +182,19 @@ async def init_db() -> None:
                 ("ai_disclosure_enabled", "BOOLEAN DEFAULT 1", "BOOLEAN DEFAULT TRUE"),
             ],
         )
+
+        # Hot-path indexes for snappy queries across dashboard, history, contacts, and notifications
+        index_statements = (
+            "CREATE INDEX IF NOT EXISTS ix_call_logs_user_created ON call_logs (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_call_schedules_user_status ON call_schedules (user_id, status, scheduled_time)",
+            "CREATE INDEX IF NOT EXISTS ix_contacts_user_name ON contacts (user_id, name)",
+            "CREATE INDEX IF NOT EXISTS ix_notifications_user_read_created ON notifications (user_id, is_read, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS ix_verification_codes_cleanup ON verification_codes (is_used, expires_at)",
+        )
+        for idx_sql in index_statements:
+            try:
+                async with conn.begin_nested():
+                    await conn.execute(text(idx_sql))
+            except Exception as exc:
+                logger.warning(f"Index check note ({idx_sql}): {exc}")
 

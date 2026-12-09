@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Bell, CheckCheck, X, PhoneIncoming, Sparkles } from "lucide-react";
 import type { NotificationItem } from "@/types/assistant";
 
@@ -22,6 +22,7 @@ export default function NotificationPanel({
   onMarkRead,
   onMarkAllRead,
 }: NotificationPanelProps) {
+  const reduceMotion = useReducedMotion();
   return (
     <AnimatePresence>
       {isOpen && (
@@ -35,9 +36,9 @@ export default function NotificationPanel({
           />
 
           <motion.aside
-            initial={{ x: "100%" }}
+            initial={reduceMotion ? false : { x: "100%" }}
             animate={{ x: 0 }}
-            exit={{ x: "100%" }}
+            exit={reduceMotion ? undefined : { x: "100%" }}
             transition={{ type: "spring", stiffness: 320, damping: 32 }}
             className="relative z-10 w-full max-w-sm h-full bg-[#FFFFFF] dark:bg-[#111411] border-l border-[#DCE4D5] dark:border-[#262C26] shadow-2xl flex flex-col"
             aria-label="Notifications Drawer"

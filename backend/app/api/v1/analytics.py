@@ -67,45 +67,53 @@ async def get_analytics_summary(
     if not language_distribution:
         language_distribution = [LanguageDistribution(language="en", count=0)]
 
-    # Activity trend over past 7 days
+    # Activity trend over past 7 days (2 batched range queries instead of 21 sequential queries)
     now = datetime.now(timezone.utc)
+    start_day = now - timedelta(days=6)
+    window_start = datetime(
+        start_day.year, start_day.month, start_day.day, 0, 0, 0, tzinfo=timezone.utc
+    )
+
+    logs_window_res = await db.execute(
+        select(CallLog.status, CallLog.created_at).where(
+            CallLog.user_id == current_user.id,
+            CallLog.created_at >= window_start,
+        )
+    )
+    sched_window_res = await db.execute(
+        select(CallSchedule.created_at).where(
+            CallSchedule.user_id == current_user.id,
+            CallSchedule.created_at >= window_start,
+        )
+    )
+
+    completed_by_day = {}
+    failed_by_day = {}
+    for log_status, created_at in logs_window_res.all():
+        if not created_at:
+            continue
+        day_key = created_at.strftime("%Y-%m-%d")
+        if log_status == CallStatus.COMPLETED:
+            completed_by_day[day_key] = completed_by_day.get(day_key, 0) + 1
+        elif log_status == CallStatus.FAILED:
+            failed_by_day[day_key] = failed_by_day.get(day_key, 0) + 1
+
+    scheduled_by_day = {}
+    for (created_at,) in sched_window_res.all():
+        if not created_at:
+            continue
+        day_key = created_at.strftime("%Y-%m-%d")
+        scheduled_by_day[day_key] = scheduled_by_day.get(day_key, 0) + 1
+
     trend = []
     for i in range(6, -1, -1):
-        target_day = now - timedelta(days=i)
-        day_date = target_day.strftime("%Y-%m-%d")
-        day_start = datetime(target_day.year, target_day.month, target_day.day, 0, 0, 0, tzinfo=timezone.utc)
-        day_end = day_start + timedelta(days=1)
-        
-        # Calculate real logs for day
-        completed_day_res = await db.execute(
-            select(func.count(CallLog.id)).where(
-                CallLog.user_id == current_user.id,
-                CallLog.status == CallStatus.COMPLETED,
-                CallLog.created_at >= day_start,
-                CallLog.created_at < day_end
-            )
-        )
-        failed_day_res = await db.execute(
-            select(func.count(CallLog.id)).where(
-                CallLog.user_id == current_user.id,
-                CallLog.status == CallStatus.FAILED,
-                CallLog.created_at >= day_start,
-                CallLog.created_at < day_end
-            )
-        )
-        sched_day_res = await db.execute(
-            select(func.count(CallSchedule.id)).where(
-                CallSchedule.user_id == current_user.id,
-                CallSchedule.created_at >= day_start,
-                CallSchedule.created_at < day_end
-            )
-        )
+        day_date = (now - timedelta(days=i)).strftime("%Y-%m-%d")
         trend.append(
             TrendPoint(
                 date=day_date,
-                calls_scheduled=sched_day_res.scalar() or 0,
-                calls_completed=completed_day_res.scalar() or 0,
-                calls_failed=failed_day_res.scalar() or 0
+                calls_scheduled=scheduled_by_day.get(day_date, 0),
+                calls_completed=completed_by_day.get(day_date, 0),
+                calls_failed=failed_by_day.get(day_date, 0),
             )
         )
 

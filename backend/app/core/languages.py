@@ -3,11 +3,11 @@ from __future__ import annotations
 import re
 from typing import Dict, Optional, Tuple
 
-SUPPORTED_LANGUAGE_CODES: Tuple[str, ...] = ("en", "hi", "kn", "ta", "te", "ml", "mr")
+SUPPORTED_LANGUAGE_CODES: Tuple[str, ...] = ("en", "hi", "kn", "ta", "te", "ml", "mr", "bn")
 SUPPORTED_LANGUAGES_SET = set(SUPPORTED_LANGUAGE_CODES)
 
-LANGUAGE_PATTERN = "^(en|hi|kn|ta|te|ml|mr)$"
-LANGUAGE_WITH_AUTO_PATTERN = "^(auto|en|hi|kn|ta|te|ml|mr)$"
+LANGUAGE_PATTERN = "^(en|hi|kn|ta|te|ml|mr|bn)$"
+LANGUAGE_WITH_AUTO_PATTERN = "^(auto|en|hi|kn|ta|te|ml|mr|bn)$"
 
 LANGUAGE_METADATA: Dict[str, Dict[str, str]] = {
     "en": {
@@ -52,6 +52,12 @@ LANGUAGE_METADATA: Dict[str, Dict[str, str]] = {
         "locale": "mr-IN",
         "twilio_voice": "Google.mr-IN-Standard-A",
     },
+    "bn": {
+        "name": "Bengali",
+        "native_name": "বাংলা",
+        "locale": "bn-IN",
+        "twilio_voice": "Google.bn-IN-Standard-A",
+    },
 }
 
 TWILIO_LANG_VOICE_MAP: Dict[str, Tuple[str, str]] = {
@@ -63,6 +69,7 @@ KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
 TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
 MALAYALAM_RE = re.compile(r"[\u0D00-\u0D7F]")
+BENGALI_RE = re.compile(r"[\u0980-\u09FF]")
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 
 # Strong Marathi indicators inside Devanagari text
@@ -99,6 +106,7 @@ _ROMANIZED_LANG_HINTS: Dict[str, Tuple[str, ...]] = {
     "te": ("namaskaram", "ela unnaru", "baagunnara", "telugu", "dhanyavaadalu", "cheppandi", "cheyyandi"),
     "ml": ("namaskaram", "sukhamano", "malayalam", "nanni", "parayoo", "cheyyamo", "kollam"),
     "mr": ("marathi", "kasa ahes", "kashi ahes", "tumhi kase", "kase ahat", "mahiti", "udya", "dhanyawad"),
+    "bn": ("bengali", "bangla", "nomoshkar", "kemon acho", "kemon achen", "dhonnobad"),
 }
 
 _EXPLICIT_SWITCH_PHRASES: Dict[str, Tuple[str, ...]] = {
@@ -108,6 +116,7 @@ _EXPLICIT_SWITCH_PHRASES: Dict[str, Tuple[str, ...]] = {
     "te": ("in telugu", "speak telugu", "talk in telugu", "telugu", "తెలుగు"),
     "ml": ("in malayalam", "speak malayalam", "talk in malayalam", "malayalam", "മലയാളം"),
     "mr": ("in marathi", "speak marathi", "talk in marathi", "marathi", "मराठी"),
+    "bn": ("in bengali", "speak bengali", "talk in bengali", "bengali", "bangla", "বাংলা"),
     "en": ("in english", "speak english", "talk in english", "english", "अंग्रेजी", "ಇಂಗ್ಲಿಷ್"),
 }
 
