@@ -95,9 +95,6 @@ services:
       - key: NEXT_PUBLIC_API_URL
         value: /api/v1
       - key: BACKEND_URL
-        fromService:
-          type: web
-          name: callmate-backend
-          property: host
+        sync: false
       - key: ENABLE_HSTS
         value: "true"

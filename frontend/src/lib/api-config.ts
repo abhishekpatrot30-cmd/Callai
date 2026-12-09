@@ -118,16 +118,35 @@ export function getServerBackendBase(): string | null {
  */
 export function getBackendUrlMissingPayload() {
   const pubUrl = cleanEnvValue(process.env.NEXT_PUBLIC_API_URL);
+  const rawBackend = cleanEnvValue(
+    process.env.BACKEND_URL ||
+      process.env.BACKEND_PUBLIC_URL ||
+      process.env.RENDER_BACKEND_URL ||
+      process.env.API_URL ||
+      process.env.NEXT_PUBLIC_BACKEND_URL ||
+      ""
+  );
+  const pubIsRelative = pubUrl.startsWith("/");
+  const candidateForReason = rawBackend || (pubIsRelative ? "" : pubUrl);
+
+  let reason = "no BACKEND_URL environment variable found on the Frontend service";
+  if (candidateForReason) {
+    if (process.env.NODE_ENV === "production" && isLocalhostUrl(candidateForReason)) {
+      reason = "localhost/127.0.0.1 URLs are ignored in production";
+    } else {
+      reason = "configured URL could not be parsed (use plain https://your-backend.onrender.com with no brackets or spaces)";
+    }
+  }
+
   return {
     status: "misconfigured",
-    detail:
-      "Backend API URL is not configured on the frontend server. On your Render Frontend service -> Environment, set BACKEND_URL to your Render Backend URL (https://...) and restart/redeploy.",
+    detail: `Backend API URL is not configured on the frontend server (${reason}). On your Render Frontend service -> Environment, set BACKEND_URL to your Render Backend URL (https://...) and restart/redeploy.`,
     env_check: {
       has_BACKEND_URL: Boolean(cleanEnvValue(process.env.BACKEND_URL)),
       has_BACKEND_PUBLIC_URL: Boolean(cleanEnvValue(process.env.BACKEND_PUBLIC_URL)),
       has_RENDER_BACKEND_URL: Boolean(cleanEnvValue(process.env.RENDER_BACKEND_URL)),
       has_NEXT_PUBLIC_BACKEND_URL: Boolean(cleanEnvValue(process.env.NEXT_PUBLIC_BACKEND_URL)),
-      NEXT_PUBLIC_API_URL_mode: pubUrl.startsWith("/") ? "relative_proxy" : pubUrl ? "configured" : "unset",
+      NEXT_PUBLIC_API_URL_mode: pubIsRelative ? "relative_proxy" : pubUrl ? "configured" : "unset",
       node_env: process.env.NODE_ENV || "unknown",
     },
   };
