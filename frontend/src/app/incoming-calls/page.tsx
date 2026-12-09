@@ -62,6 +62,34 @@ export default function IncomingCallsPage() {
     }
   }, [user, authLoading, router, loadInboundLogs]);
 
+  // Live background sync every 4s while page is visible so unanswered calls & AI replies appear automatically
+  useEffect(() => {
+    if (!user) return;
+    const timer = setInterval(async () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const latest = await api.listCallHistory({ direction: "INBOUND", limit: 50 });
+        if (Array.isArray(latest)) {
+          setInboundLogs((prev) => {
+            if (
+              prev.length === latest.length &&
+              prev[0]?.id === latest[0]?.id &&
+              prev[0]?.status === latest[0]?.status &&
+              prev[0]?.call_outcome === latest[0]?.call_outcome &&
+              prev[0]?.transcript === latest[0]?.transcript
+            ) {
+              return prev;
+            }
+            return latest;
+          });
+        }
+      } catch {
+        // Non-blocking background sync
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [user]);
+
   if (authLoading || !user) return null;
 
   return (

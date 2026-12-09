@@ -1055,6 +1055,101 @@ async def test_onboarding_permissions_and_unanswered_incoming_ai_interaction(
     assert "appointment" in (matched_logs[0]["transcript"] or "").lower()
 
 
+@pytest.mark.asyncio
+async def test_forwarded_unanswered_inbound_triggers_ai_without_dial_loop(client: AsyncClient):
+    import uuid
+    uniq = uuid.uuid4().hex[:8]
+    owner_phone = f"+9195{int(uniq[:6], 16) % 100000000:08d}"
+    caller_phone = f"+9194{int(uniq[:6], 16) % 100000000:08d}"
+
+    reg_res = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Forward Test User",
+            "email": f"fwd_{uniq}@example.com",
+            "phone": owner_phone,
+            "password": "StrongPassword123!",
+            "preferred_language": "en",
+        },
+    )
+    assert reg_res.status_code == 201, reg_res.text
+    token = reg_res.json()["access_token"]
+    hdr = {"Authorization": f"Bearer {token}"}
+
+    onb_res = await client.post(
+        "/api/v1/auth/onboarding",
+        headers=hdr,
+        json={
+            "preferred_language": "en",
+            "preferred_voice": "alloy",
+            "phone": owner_phone,
+            "allow_profile_sharing": True,
+            "allow_contacts_access": True,
+            "allow_ai_call_answering": True,
+        },
+    )
+    assert onb_res.status_code == 200, onb_res.text
+
+    # Carrier forwards unanswered call from owner's SIM to Twilio DID (ForwardedFrom present)
+    fwd_res = await client.post(
+        "/api/v1/webhooks/telephony/inbound",
+        data={
+            "To": "+15551234567",
+            "ForwardedFrom": owner_phone,
+            "From": caller_phone,
+            "CallSid": f"CAFWD_{uniq}",
+        },
+    )
+    assert fwd_res.status_code == 200, fwd_res.text
+    assert "<Gather" in fwd_res.text
+    assert "<Dial" not in fwd_res.text
+
+    hist_res = await client.get("/api/v1/calls/history?limit=10", headers=hdr)
+    assert hist_res.status_code == 200
+    assert any(item["call_outcome"] == "AI_AUTO_ANSWERED" for item in hist_res.json())
+
+
+@pytest.mark.asyncio
+async def test_https_email_api_delivery_with_resend(monkeypatch):
+    import httpx
+    from backend.app.core.config import settings
+
+    captured_calls = []
+
+    class _DummyResponse:
+        status_code = 200
+        text = '{"id":"re_123"}'
+
+    class _DummyAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured_calls.append((url, headers, json))
+            return _DummyResponse()
+
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_key_123", raising=False)
+    monkeypatch.setattr(settings, "EMAIL_FROM", "onboarding@resend.dev", raising=False)
+    monkeypatch.setattr(httpx, "AsyncClient", _DummyAsyncClient)
+
+    ok = await CommunicationService.send_email(
+        to_email="user@gmail.com",
+        subject="Your Sign-In OTP Code",
+        text_body="Code: 654321",
+    )
+    assert ok is True
+    assert len(captured_calls) == 1
+    assert captured_calls[0][0] == "https://api.resend.com/emails"
+    assert captured_calls[0][2]["to"] == ["user@gmail.com"]
+
+
+
 
 
 

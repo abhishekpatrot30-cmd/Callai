@@ -18,6 +18,7 @@ import {
   Trash2,
   Loader2,
   Sparkles,
+  Users,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -49,6 +50,7 @@ interface ContactFormModalProps {
   onClose: () => void;
   onSaveSuccess: (savedContact: any) => void;
   initialData?: ContactFormData | null;
+  onOpenShareList?: () => void;
 }
 
 const COUNTRY_OPTIONS = [
@@ -104,6 +106,7 @@ export default function ContactFormModal({
   onClose,
   onSaveSuccess,
   initialData,
+  onOpenShareList,
 }: ContactFormModalProps) {
   const { user } = useAuth();
   const isEditMode = Boolean(initialData && initialData.id);
@@ -412,6 +415,30 @@ export default function ContactFormModal({
 
         {/* Form Body - Scrollable */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
+          {!isEditMode && onOpenShareList && (
+            <div className="p-3 rounded-2xl border border-brand-200 dark:border-brand-800/70 bg-brand-50/60 dark:bg-brand-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+                  <span>Want to add your entire phone or Google contact list?</span>
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Share all contacts at once via Device Contact Picker, .vcf/.csv upload, or bulk list paste.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenShareList();
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-xs shrink-0 transition-all"
+              >
+                Share All Contact List
+              </button>
+            </div>
+          )}
+
           {errorMessage && (
             <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0" />

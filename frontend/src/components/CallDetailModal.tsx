@@ -86,6 +86,22 @@ export default function CallDetailModal({ callLogId, onClose, onRetrySuccess }: 
     };
   }, [callLogId]);
 
+  // Live refresh while call is active so user can watch AI conversation in real time
+  useEffect(() => {
+    if (!callLogId) return;
+    const st = String(detail?.status || "").toUpperCase();
+    if (st !== "IN_PROGRESS" && st !== "RINGING" && st !== "INITIATING") return;
+    const timer = setInterval(async () => {
+      try {
+        const fresh = await api.getCallDetail(callLogId);
+        setDetail(fresh);
+      } catch {
+        // ignore transient polling failure
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [callLogId, detail?.status]);
+
   const stopAudio = () => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();

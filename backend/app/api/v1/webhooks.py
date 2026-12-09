@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape as xml_escape
 from fastapi import APIRouter, Request, HTTPException, status, Depends, Query
 from fastapi.responses import Response, FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.orm import selectinload
 
 from backend.app.core.database import get_db
@@ -656,35 +656,66 @@ async def telephony_inbound_call(
     _validate_inbound_twilio_request(request, params)
 
     to_raw = str(params.get("To") or params.get("Called") or "").strip()
+    forwarded_raw = str(params.get("ForwardedFrom") or "").strip()
     from_raw = str(params.get("From") or params.get("Caller") or "Unknown").strip()
     call_sid = str(params.get("CallSid") or "").strip() or None
 
-    normalized_to = to_raw
-    try:
-        if to_raw:
-            normalized_to = normalize_phone_number(to_raw)
-    except ValueError:
-        pass
+    def _safe_norm(val: str) -> str:
+        if not val:
+            return ""
+        try:
+            return normalize_phone_number(val)
+        except ValueError:
+            return val
 
-    route = None
-    if normalized_to:
-        r_res = await db.execute(
+    normalized_to = _safe_norm(to_raw)
+    normalized_forwarded = _safe_norm(forwarded_raw)
+
+    async def _lookup_route_by_number(num_str: str) -> Optional[InboundRoute]:
+        if not num_str:
+            return None
+        r_exact = await db.execute(
             select(InboundRoute).where(
-                InboundRoute.phone_number == normalized_to,
+                or_(
+                    InboundRoute.phone_number == num_str,
+                    InboundRoute.handoff_phone_number == num_str,
+                ),
                 InboundRoute.is_active.is_(True),
             )
         )
-        route = r_res.scalars().first()
-        if not route:
-            to_digits = _re.sub(r"\D", "", normalized_to)
-            if len(to_digits) >= 7:
-                r_res2 = await db.execute(
-                    select(InboundRoute).where(
-                        InboundRoute.phone_number.ilike(f"%{to_digits[-10:]}"),
-                        InboundRoute.is_active.is_(True),
-                    )
+        found = r_exact.scalars().first()
+        if found:
+            return found
+        digits_only = _re.sub(r"\D", "", num_str)
+        if len(digits_only) >= 7:
+            tail = digits_only[-10:]
+            r_tail = await db.execute(
+                select(InboundRoute).where(
+                    or_(
+                        InboundRoute.phone_number.ilike(f"%{tail}"),
+                        InboundRoute.handoff_phone_number.ilike(f"%{tail}"),
+                    ),
+                    InboundRoute.is_active.is_(True),
                 )
-                route = r_res2.scalars().first()
+            )
+            return r_tail.scalars().first()
+        return None
+
+    route = await _lookup_route_by_number(normalized_to)
+    if not route and normalized_forwarded:
+        route = await _lookup_route_by_number(normalized_forwarded)
+
+    server_from = _safe_norm((settings.TELEPHONY_FROM_NUMBER or "").strip())
+    if server_from == "+918000000000":
+        server_from = ""
+    if not route and server_from and normalized_to == server_from:
+        active_routes = (
+            await db.execute(select(InboundRoute).where(InboundRoute.is_active.is_(True)).limit(2))
+        ).scalars().all()
+        if len(active_routes) == 1:
+            route = active_routes[0]
+
+    is_forwarded_unanswered = bool(normalized_forwarded and route)
 
     if not route:
         xml = '<?xml version="1.0" encoding="UTF-8"?><Response><Say language="en-IN">This CallMate AI inbound number is not currently configured. Goodbye.</Say><Hangup/></Response>'
@@ -794,12 +825,16 @@ async def telephony_inbound_call(
         telephony_provider="twilio_inbound",
         telephony_call_sid=call_sid,
         status=CallStatus.IN_PROGRESS,
-        call_outcome="IN_PROGRESS",
+        call_outcome="AI_AUTO_ANSWERED" if is_forwarded_unanswered else "IN_PROGRESS",
         call_purpose=contact_purpose[:255],
         recording_disclosed=bool(getattr(route, "enable_recording", False)),
         duration_seconds=0.0,
         transcript=f"AI: {greeting}",
-        summary=f"Inbound call from {caller_label}",
+        summary=(
+            f"Unanswered call forwarded from {caller_label}; {assistant_name} AI answered automatically."
+            if is_forwarded_unanswered
+            else f"Inbound call from {caller_label}"
+        ),
         started_at=now,
     )
     db.add(inbound_log)
@@ -849,7 +884,7 @@ async def telephony_inbound_call(
         )
         return Response(content=xml, media_type="application/xml")
 
-    if answer_mode == "AI_AFTER_RING" and route.handoff_phone_number:
+    if answer_mode == "AI_AFTER_RING" and route.handoff_phone_number and not is_forwarded_unanswered:
         dial_result_url = (
             f"{base_url}{api_prefix}/webhooks/telephony/inbound/dial-result"
             f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}"

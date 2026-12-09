@@ -198,7 +198,8 @@ export default function DashboardPage() {
               prevTop &&
               prevTop.id === top.id &&
               prevTop.status === top.status &&
-              prevTop.call_outcome === top.call_outcome
+              prevTop.call_outcome === top.call_outcome &&
+              prevTop.transcript === top.transcript
             ) {
               return prev;
             }
@@ -210,7 +211,7 @@ export default function DashboardPage() {
         // Non-fatal background sync
       }
     };
-    const timer = setInterval(pollIncoming, 12000);
+    const timer = setInterval(pollIncoming, 4000);
     return () => clearInterval(timer);
   }, [user]);
 

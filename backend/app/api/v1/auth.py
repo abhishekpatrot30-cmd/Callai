@@ -474,7 +474,19 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
         expiry_minutes=15,
         cooldown_seconds=0 if is_dev else 5
     )
-    await CommunicationService.send_email_verification(user.email, code, user.full_name)
+    try:
+        sent = await CommunicationService.send_email_verification(user.email, code, user.full_name)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not deliver verification email right now: {exc}",
+        ) from exc
+
+    if not sent and not os.environ.get("PYTEST_CURRENT_TEST") and not expose_dev_code:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email verification delivery is not configured (set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or SMTP_HOST).",
+        )
 
     msg = "A new verification code has been dispatched to your email."
     if expose_dev_code:
@@ -805,6 +817,24 @@ async def logout_user(
     return {"message": "Successfully logged out."}
 
 
+async def _find_user_by_phone(db: AsyncSession, raw_phone: str) -> Optional[User]:
+    cleaned = raw_phone.strip()
+    norm_phone = normalize_phone(cleaned)
+    digits = re.sub(r"\D", "", norm_phone or cleaned)
+    stmt = select(User).where(or_(User.phone == cleaned, User.phone == norm_phone))
+    user = (await db.execute(stmt)).scalars().first()
+    if user:
+        return user
+    if len(digits) >= 10:
+        suffix = digits[-10:]
+        matches = (
+            await db.execute(select(User).where(User.phone.ilike(f"%{suffix}")).limit(2))
+        ).scalars().all()
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 def _mask_otp_target(channel: str, value: str) -> str:
     if channel == "google" and "@" in value:
         local, domain = value.split("@", 1)
@@ -878,13 +908,13 @@ async def request_otp_login(
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Could not deliver OTP email right now. Please verify your email or try again shortly.",
+                detail=f"Could not deliver OTP email right now ({exc}). If deployed on Render Free tier, set RESEND_API_KEY or BREVO_API_KEY.",
             ) from exc
 
         if not sent and not is_test:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Email OTP delivery (SMTP) is not configured on this server.",
+                detail="Email OTP delivery is not configured on this server (set RESEND_API_KEY, BREVO_API_KEY, SENDGRID_API_KEY, or SMTP_HOST).",
             )
 
         return {
@@ -902,8 +932,7 @@ async def request_otp_login(
             detail="Please enter a valid 10-digit or E.164 mobile number.",
         )
 
-    res = await db.execute(select(User).where(or_(User.phone == raw_id, User.phone == norm_phone)))
-    user = res.scalars().first()
+    user = await _find_user_by_phone(db, raw_id)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -924,7 +953,7 @@ async def request_otp_login(
         full_name=user.full_name,
         expiry_minutes=10,
         cooldown_seconds=0 if (is_dev or is_test) else 5,
-        allow_unconfigured_local=(is_dev or is_test),
+        allow_unconfigured_local=(is_test or bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))),
     )
     delivery_method = dispatch["delivery_method"]
     if delivery_method == "email_fallback":
@@ -968,9 +997,7 @@ async def verify_otp_login(
         res = await db.execute(select(User).where(User.email == email_clean))
         user = res.scalars().first()
     else:
-        norm_phone = normalize_phone(raw_id)
-        res = await db.execute(select(User).where(or_(User.phone == raw_id, User.phone == norm_phone)))
-        user = res.scalars().first()
+        user = await _find_user_by_phone(db, raw_id)
 
     if not user:
         raise HTTPException(

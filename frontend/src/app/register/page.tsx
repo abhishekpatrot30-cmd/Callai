@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -39,6 +39,20 @@ export default function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const qEmail = params.get("email")?.trim() || "";
+    const qPhone = params.get("phone")?.trim() || "";
+    if (qEmail || qPhone) {
+      setFormData((prev) => ({
+        ...prev,
+        email: qEmail || prev.email,
+        phone_number: qPhone ? qPhone.replace(/^\+91/, "") : prev.phone_number,
+      }));
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

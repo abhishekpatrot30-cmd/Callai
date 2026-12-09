@@ -475,12 +475,12 @@ export default function DeviceContactImportModal({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white leading-tight">
-                Import Contacts
+                Share All Contact List
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {isSupported
-                  ? "Pick contacts from your phone, upload CSV/vCard, or paste a list."
-                  : "Upload a CSV or vCard (.vcf) file, or paste contacts directly."}
+                  ? "Share contacts directly from your phone, upload Google/iPhone .vcf/.csv, or paste your full list."
+                  : "Upload a phone/Google Contacts export (.vcf or .csv) or paste your full contact list below."}
               </p>
             </div>
           </div>
@@ -714,7 +714,7 @@ export default function DeviceContactImportModal({
                 <span>Importing...</span>
               </>
             ) : (
-              <span>Import Selected ({selectedCount})</span>
+              <span>Share &amp; Save Selected ({selectedCount})</span>
             )}
           </button>
         </div>

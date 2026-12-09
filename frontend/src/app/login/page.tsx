@@ -40,6 +40,7 @@ export default function LoginPage() {
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [maskedTarget, setMaskedTarget] = useState<string | null>(null);
+  const [unregisteredRegisterUrl, setUnregisteredRegisterUrl] = useState<string | null>(null);
 
   const completeLoginSuccess = (data: any) => {
     login(data.access_token, data.user, data.refresh_token);
@@ -76,16 +77,17 @@ export default function LoginPage() {
     setOtpCode("");
     setOtpSent(false);
     setMaskedTarget(null);
+    setUnregisteredRegisterUrl(null);
     setErrorMessage(null);
     setSuccessMessage(null);
   };
 
-  const handleRequestOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const dispatchOtpCode = async () => {
     if (!otpChannel) return;
     setIsLoading(true);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setUnregisteredRegisterUrl(null);
 
     try {
       const res = await api.requestOtpLogin({
@@ -94,13 +96,27 @@ export default function LoginPage() {
       });
       setOtpSent(true);
       setMaskedTarget(res.masked_target || otpIdentifier.trim());
-      setSuccessMessage(null);
+      setSuccessMessage(
+        res?.message ||
+          `We dispatched a 6-digit verification code to ${res?.masked_target || otpIdentifier.trim()}.`
+      );
     } catch (err: any) {
-      setOtpSent(false);
+      if (!otpSent) {
+        setOtpSent(false);
+      }
+      if (err?.status === 404) {
+        const paramKey = otpChannel === "google" ? "email" : "phone";
+        setUnregisteredRegisterUrl(`/register?${paramKey}=${encodeURIComponent(otpIdentifier.trim())}`);
+      }
       setErrorMessage(err.message || "Could not send sign-in code. Please try again.");
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await dispatchOtpCode();
   };
 
   const handleVerifyOtpLogin = async (e: React.FormEvent) => {
@@ -154,7 +170,18 @@ export default function LoginPage() {
             className="mb-4 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300 text-xs flex items-start gap-2.5"
           >
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-            <span>{errorMessage}</span>
+            <div className="space-y-1.5">
+              <p>{errorMessage}</p>
+              {unregisteredRegisterUrl && (
+                <Link
+                  href={unregisteredRegisterUrl}
+                  className="inline-flex items-center gap-1 font-bold underline text-brand-700 dark:text-brand-300"
+                >
+                  <span>Create account with this {otpChannel === "google" ? "Google email" : "phone number"}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </Link>
+              )}
+            </div>
           </div>
         )}
 
@@ -314,17 +341,28 @@ export default function LoginPage() {
                     >
                       Enter 6-Digit Code ({maskedTarget})
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpSent(false);
-                        setOtpCode("");
-                        setErrorMessage(null);
-                      }}
-                      className="text-[11px] font-semibold text-brand-600 hover:underline"
-                    >
-                      Change / Resend
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={dispatchOtpCode}
+                        className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50"
+                      >
+                        Resend Code
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOtpSent(false);
+                          setOtpCode("");
+                          setErrorMessage(null);
+                          setSuccessMessage(null);
+                        }}
+                        className="text-[11px] font-semibold text-brand-600 hover:underline"
+                      >
+                        Change
+                      </button>
+                    </div>
                   </div>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />

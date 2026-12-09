@@ -80,7 +80,9 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
             if (
               prev.length === latest.length &&
               prev[0]?.id === latest[0]?.id &&
-              prev[0]?.status === latest[0]?.status
+              prev[0]?.status === latest[0]?.status &&
+              prev[0]?.call_outcome === latest[0]?.call_outcome &&
+              prev[0]?.transcript === latest[0]?.transcript
             ) {
               return prev;
             }
@@ -92,7 +94,7 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
       }
     };
     pollIncoming();
-    const timer = setInterval(pollIncoming, 15000);
+    const timer = setInterval(pollIncoming, 4000);
     return () => clearInterval(timer);
   }, [user]);
 

@@ -3,6 +3,7 @@ import html
 import logging
 import os
 import secrets
+import httpx
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -186,6 +187,13 @@ class CommunicationService:
         await db.commit()
         return True
 
+    @staticmethod
+    def _has_email_delivery() -> bool:
+        return any(
+            (getattr(settings, field, "") or "").strip()
+            for field in ("RESEND_API_KEY", "BREVO_API_KEY", "SENDGRID_API_KEY", "SMTP_HOST")
+        )
+
     @classmethod
     async def send_email(
         cls,
@@ -195,16 +203,87 @@ class CommunicationService:
         html_body: Optional[str] = None,
     ) -> bool:
         """
-        Dispatches an email asynchronously over SMTP using aiosmtplib when SMTP_HOST is configured.
-        Falls back cleanly to structured logging when SMTP is unconfigured in local development/tests.
+        Dispatches an email asynchronously using HTTPS APIs (Resend, Brevo, SendGrid — works on
+        Render Free Web Services where SMTP ports 25/465/587 are blocked) or SMTP via aiosmtplib.
+        Returns False when no email delivery provider is configured.
         """
         smtp_host = (settings.SMTP_HOST or "").strip()
+        from_email = (
+            settings.EMAIL_FROM
+            or settings.SMTP_FROM_EMAIL
+            or settings.SMTP_USERNAME
+            or f"noreply@{smtp_host or 'callmate.ai'}"
+        ).strip()
+        from_name = (settings.SMTP_FROM_NAME or settings.APP_NAME).strip()
+
+        resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
+        if resend_key:
+            sender = formataddr((from_name, from_email)) if "@" in from_email else from_email
+            payload: Dict[str, Any] = {
+                "from": sender,
+                "to": [to_email],
+                "subject": subject,
+                "text": text_body,
+            }
+            if html_body:
+                payload["html"] = html_body
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    "https://api.resend.com/emails",
+                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                    json=payload,
+                )
+                if r.status_code < 300:
+                    logger.info(f"[RESEND SENT] Dispatched '{subject}' to {to_email}")
+                    return True
+                raise RuntimeError(f"Resend API error {r.status_code}: {r.text[:180]}")
+
+        brevo_key = (getattr(settings, "BREVO_API_KEY", "") or "").strip()
+        if brevo_key:
+            payload = {
+                "sender": {"name": from_name, "email": from_email},
+                "to": [{"email": to_email}],
+                "subject": subject,
+                "textContent": text_body,
+            }
+            if html_body:
+                payload["htmlContent"] = html_body
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={"api-key": brevo_key, "Content-Type": "application/json"},
+                    json=payload,
+                )
+                if r.status_code < 300:
+                    logger.info(f"[BREVO SENT] Dispatched '{subject}' to {to_email}")
+                    return True
+                raise RuntimeError(f"Brevo API error {r.status_code}: {r.text[:180]}")
+
+        sendgrid_key = (getattr(settings, "SENDGRID_API_KEY", "") or "").strip()
+        if sendgrid_key:
+            content = [{"type": "text/plain", "value": text_body}]
+            if html_body:
+                content.append({"type": "text/html", "value": html_body})
+            payload = {
+                "personalizations": [{"to": [{"email": to_email}]}],
+                "from": {"email": from_email, "name": from_name},
+                "subject": subject,
+                "content": content,
+            }
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    "https://api.sendgrid.com/v3/mail/send",
+                    headers={"Authorization": f"Bearer {sendgrid_key}", "Content-Type": "application/json"},
+                    json=payload,
+                )
+                if r.status_code < 300:
+                    logger.info(f"[SENDGRID SENT] Dispatched '{subject}' to {to_email}")
+                    return True
+                raise RuntimeError(f"SendGrid API error {r.status_code}: {r.text[:180]}")
+
         if not smtp_host:
             logger.info(f"[EMAIL NOTIFICATION] To: {to_email} | Subject: {subject} | {text_body}")
             return False
-
-        from_email = (settings.SMTP_FROM_EMAIL or settings.SMTP_USERNAME or f"noreply@{smtp_host}").strip()
-        from_name = (settings.SMTP_FROM_NAME or settings.APP_NAME).strip()
 
         msg = EmailMessage()
         msg["Subject"] = subject
@@ -217,16 +296,23 @@ class CommunicationService:
         use_ssl = bool(settings.SMTP_USE_SSL)
         use_starttls = bool(settings.SMTP_USE_TLS) and not use_ssl
 
-        await aiosmtplib.send(
-            msg,
-            hostname=smtp_host,
-            port=int(settings.SMTP_PORT),
-            username=settings.SMTP_USERNAME or None,
-            password=settings.SMTP_PASSWORD or None,
-            start_tls=use_starttls,
-            use_tls=use_ssl,
-            timeout=15.0,
-        )
+        try:
+            await aiosmtplib.send(
+                msg,
+                hostname=smtp_host,
+                port=int(settings.SMTP_PORT),
+                username=settings.SMTP_USERNAME or None,
+                password=settings.SMTP_PASSWORD or None,
+                start_tls=use_starttls,
+                use_tls=use_ssl,
+                timeout=15.0,
+            )
+        except (TimeoutError, OSError) as exc:
+            raise RuntimeError(
+                f"SMTP connection to {smtp_host}:{settings.SMTP_PORT} failed or timed out ({exc}). "
+                "Free hosting blocks outbound SMTP ports; set RESEND_API_KEY, BREVO_API_KEY, or SENDGRID_API_KEY."
+            ) from exc
+
         logger.info(f"[SMTP SENT] Dispatched '{subject}' to {to_email} via {smtp_host}:{settings.SMTP_PORT}")
         return True
 
@@ -366,7 +452,7 @@ class CommunicationService:
         twilio_code = str(headers.get("X-Twilio-Error-Code") or getattr(exc, "code", "") or "").strip()
         detail_lower = str(getattr(exc, "detail", exc)).lower()
         return (
-            twilio_code in {"21608", "21219", "21408", "60410"}
+            twilio_code in {"21608", "21219", "21408", "21612", "21614", "60205", "60220", "60410"}
             or "trial account" in detail_lower
             or "verified caller ids" in detail_lower
             or "unverified" in detail_lower
@@ -460,22 +546,25 @@ class CommunicationService:
                     f"[Phone OTP] Twilio Verify could not SMS {target_clean} ({exc}); "
                     "attempting registered email OTP fallback."
                 )
-                has_smtp_or_test = bool((settings.SMTP_HOST or "").strip()) or bool(
+                has_smtp_or_test = cls._has_email_delivery() or bool(
                     os.environ.get("PYTEST_CURRENT_TEST")
                 )
                 if fallback_email and has_smtp_or_test:
-                    sent = await cls.send_email_verification(
-                        email=fallback_email,
-                        code=code,
-                        full_name=full_name,
-                        purpose="phone_login_fallback",
-                    )
-                    if sent:
-                        return {
-                            "delivery_method": "email_fallback",
-                            "code": code,
-                            "email_target": fallback_email,
-                        }
+                    try:
+                        sent = await cls.send_email_verification(
+                            email=fallback_email,
+                            code=code,
+                            full_name=full_name,
+                            purpose="phone_login_fallback",
+                        )
+                        if sent:
+                            return {
+                                "delivery_method": "email_fallback",
+                                "code": code,
+                                "email_target": fallback_email,
+                            }
+                    except Exception as mail_exc:
+                        logger.warning(f"[Phone OTP] Email fallback failed for {fallback_email}: {mail_exc}")
 
                 if allow_unconfigured_local:
                     logger.info(f"[SMS OTP] Trial SMS fallback to local mode for {target_clean}")
@@ -489,9 +578,9 @@ class CommunicationService:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        "Twilio Trial cannot send SMS to unverified phone numbers, and no verified email "
-                        "SMTP fallback is available for this account. Verify this number in Twilio Console "
-                        "or register with a valid email address."
+                        "Twilio Trial cannot send SMS to unverified phone numbers, and email OTP fallback "
+                        "could not be delivered. Verify this number in Twilio Verified Caller IDs or configure "
+                        "RESEND_API_KEY / BREVO_API_KEY / SMTP on the backend."
                     ),
                 )
 
@@ -508,19 +597,22 @@ class CommunicationService:
                 }
             except Exception as exc:
                 logger.warning(f"[Phone OTP] Programmable SMS could not send to {target_clean} ({exc}); falling back.")
-                if fallback_email and bool((settings.SMTP_HOST or "").strip()):
-                    sent = await cls.send_email_verification(
-                        email=fallback_email,
-                        code=code,
-                        full_name=full_name,
-                        purpose="phone_login_fallback",
-                    )
-                    if sent:
-                        return {
-                            "delivery_method": "email_fallback",
-                            "code": code,
-                            "email_target": fallback_email,
-                        }
+                if fallback_email and cls._has_email_delivery():
+                    try:
+                        sent = await cls.send_email_verification(
+                            email=fallback_email,
+                            code=code,
+                            full_name=full_name,
+                            purpose="phone_login_fallback",
+                        )
+                        if sent:
+                            return {
+                                "delivery_method": "email_fallback",
+                                "code": code,
+                                "email_target": fallback_email,
+                            }
+                    except Exception as mail_exc:
+                        logger.warning(f"[Phone OTP] Programmable SMS email fallback failed: {mail_exc}")
                 if allow_unconfigured_local:
                     return {
                         "delivery_method": "local",
@@ -538,19 +630,22 @@ class CommunicationService:
                 "email_target": None,
             }
 
-        if fallback_email and bool((settings.SMTP_HOST or "").strip()):
-            sent = await cls.send_email_verification(
-                email=fallback_email,
-                code=code,
-                full_name=full_name,
-                purpose="phone_login_fallback",
-            )
-            if sent:
-                return {
-                    "delivery_method": "email_fallback",
-                    "code": code,
-                    "email_target": fallback_email,
-                }
+        if fallback_email and cls._has_email_delivery():
+            try:
+                sent = await cls.send_email_verification(
+                    email=fallback_email,
+                    code=code,
+                    full_name=full_name,
+                    purpose="phone_login_fallback",
+                )
+                if sent:
+                    return {
+                        "delivery_method": "email_fallback",
+                        "code": code,
+                        "email_target": fallback_email,
+                    }
+            except Exception as mail_exc:
+                logger.warning(f"[Phone OTP] Unconfigured SMS email fallback failed: {mail_exc}")
 
         await _invalidate_pending_code()
         raise HTTPException(

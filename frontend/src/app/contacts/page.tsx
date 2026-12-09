@@ -37,6 +37,7 @@ import { api } from "@/lib/api";
 import EmptyState from "@/components/EmptyState";
 import ContactFormModal, { ContactFormData } from "@/components/ContactFormModal";
 import DeviceContactImportModal from "@/components/DeviceContactImportModal";
+import ContactPermissionModal, { getContactPermissionAckKey } from "@/components/ContactPermissionModal";
 
 interface SharedProfile {
   full_name: string;
@@ -94,6 +95,9 @@ export default function ContactsPage() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<ContactFormData | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isPermissionModalOpen, setIsPermissionModalOpen] = useState(false);
+  const [pendingPermissionTarget, setPendingPermissionTarget] = useState<"add" | "share" | null>(null);
+  const [permissionsAcked, setPermissionsAcked] = useState(false);
   const [viewingContact, setViewingContact] = useState<ContactItem | null>(null);
   const [deletingContact, setDeletingContact] = useState<ContactItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -163,9 +167,36 @@ export default function ContactsPage() {
     }
   };
 
+  useEffect(() => {
+    if (typeof window !== "undefined" && user) {
+      const ack = localStorage.getItem(getContactPermissionAckKey(user.id)) === "granted";
+      setPermissionsAcked(ack && Boolean(user.allow_profile_sharing));
+    }
+  }, [user]);
+
+  const shouldPromptPermissionFirst = () => {
+    if (typeof window === "undefined") return false;
+    const ack = localStorage.getItem(getContactPermissionAckKey(user?.id)) === "granted";
+    return totalDbCount === 0 || !ack || !user?.allow_profile_sharing;
+  };
+
   const openAddModal = () => {
+    if (shouldPromptPermissionFirst() && !permissionsAcked) {
+      setPendingPermissionTarget("add");
+      setIsPermissionModalOpen(true);
+      return;
+    }
     setEditingContact(null);
     setIsFormModalOpen(true);
+  };
+
+  const openShareListModal = () => {
+    if (shouldPromptPermissionFirst() && !permissionsAcked) {
+      setPendingPermissionTarget("share");
+      setIsPermissionModalOpen(true);
+      return;
+    }
+    setIsImportModalOpen(true);
   };
 
   const openEditModal = (contact: ContactItem) => {
@@ -307,11 +338,27 @@ export default function ContactsPage() {
         {/* Action Buttons */}
         <div className="flex items-center gap-2.5 self-start sm:self-center flex-wrap">
           <button
-            onClick={() => setIsImportModalOpen(true)}
+            type="button"
+            onClick={() => {
+              setPendingPermissionTarget(null);
+              setIsPermissionModalOpen(true);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all ${
+              permissionsAcked
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                : "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{permissionsAcked ? "Permissions Allowed" : "Allow Settings"}</span>
+          </button>
+
+          <button
+            onClick={openShareListModal}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 shadow-xs transition-all"
           >
             <Upload className="w-3.5 h-3.5 text-brand-500" />
-            <span>Import Contacts</span>
+            <span>Share All Contacts</span>
           </button>
 
           <button
@@ -785,6 +832,7 @@ export default function ContactsPage() {
         onClose={() => setIsFormModalOpen(false)}
         onSaveSuccess={handleSaveSuccess}
         initialData={editingContact}
+        onOpenShareList={openShareListModal}
       />
 
       {/* Device Contact Import Modal */}
@@ -792,6 +840,30 @@ export default function ContactsPage() {
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
         onImportComplete={handleImportComplete}
+      />
+
+      {/* First-Contact & Settings Permission Prompt */}
+      <ContactPermissionModal
+        isOpen={isPermissionModalOpen}
+        onClose={() => {
+          setIsPermissionModalOpen(false);
+          setPendingPermissionTarget(null);
+        }}
+        onApproved={() => {
+          setPermissionsAcked(true);
+          const next = pendingPermissionTarget;
+          setPendingPermissionTarget(null);
+          if (next === "add") {
+            setEditingContact(null);
+            setIsFormModalOpen(true);
+          } else if (next === "share") {
+            setIsImportModalOpen(true);
+          }
+          setStatusNotification({
+            type: "success",
+            text: "Settings & AI permissions granted and saved to your account.",
+          });
+        }}
       />
 
       {/* Detailed Contact Profile View Modal */}
