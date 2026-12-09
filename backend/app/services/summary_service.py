@@ -45,7 +45,14 @@ def _derive_deterministic_summary(call_log: CallLog) -> Dict[str, Any]:
         }
 
     lower = transcript.lower()
+    caller_lines = [
+        line.split(":", 1)[1].strip()
+        for line in transcript.splitlines()
+        if line.strip().startswith(("Caller:", "Recipient:", "User:")) and ":" in line
+    ]
     action_items: List[str] = []
+    if caller_lines:
+        action_items.append(f"Caller requirement ({contact_name}): {caller_lines[0][:140]}")
     if any(k in lower for k in ("confirm", "appointment", "meeting", "tomorrow", "calendar")):
         action_items.append(f"Track appointment/confirmation discussed with {contact_name}")
     if any(k in lower for k in ("call back", "callback", "follow up", "reschedule", "later", "busy")):
@@ -60,7 +67,12 @@ def _derive_deterministic_summary(call_log: CallLog) -> Dict[str, Any]:
 
     sentiment = "positive" if any(k in lower for k in ("thank", "confirmed", "great", "yes", "धन्यवाद", "ಧನ್ಯವಾದ")) else "neutral"
     follow_up = any(k in lower for k in ("call back", "follow up", "reschedule", "later", "tomorrow"))
-    summary_text = f"Call with {contact_name} ({call_log.duration_seconds:.1f}s): {transcript[:280]}"
+    caller_focus = " | ".join(caller_lines)[:260] if caller_lines else transcript[:260]
+    summary_text = (
+        f"Requirements from {contact_name} ({call_log.duration_seconds:.1f}s): {caller_focus}"
+        if caller_lines
+        else f"Call with {contact_name} ({call_log.duration_seconds:.1f}s): {caller_focus}"
+    )
 
     return {
         "outcome": "ANSWERED" if call_log.status == CallStatus.COMPLETED else call_log.status.value,

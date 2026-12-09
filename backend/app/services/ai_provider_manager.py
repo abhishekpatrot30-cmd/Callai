@@ -252,14 +252,14 @@ class AIProviderManager:
         )
 
     async def check_all_providers_health(self) -> List[AIProviderHealth]:
-        results: List[AIProviderHealth] = []
         seen = set()
+        names: List[str] = []
         for name in list(DEFAULT_FALLBACK_ORDER) + list(self.providers.keys()):
             if name in seen or name not in self.providers:
                 continue
             seen.add(name)
-            results.append(await self.check_provider_health(name))
-        return results
+            names.append(name)
+        return list(await asyncio.gather(*(self.check_provider_health(name) for name in names)))
 
     async def maybe_recover_primary(self, force: bool = False) -> Optional[AIProviderHealth]:
         order = self.get_provider_order()

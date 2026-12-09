@@ -48,15 +48,19 @@ async def _ensure_user_phone_route(
     *,
     is_active_override: Optional[bool] = None,
 ) -> None:
-    """Automatically connects the authenticated user's personal phone line for inbound call handling & live display."""
-    if not user.phone:
+    """Automatically connects the authenticated user's personal or server Twilio line for inbound AI handling & live display."""
+    server_from = (settings.TELEPHONY_FROM_NUMBER or "").strip()
+    if server_from == "+918000000000":
+        server_from = ""
+    raw_target = (user.phone or "").strip() or (server_from if is_active_override else "")
+    if not raw_target:
         return
     try:
         from backend.app.models.intelligence import InboundRoute
         from backend.app.schemas.contact import normalize_phone_number
         from backend.app.core.languages import normalize_language_code
 
-        norm_phone = normalize_phone_number(user.phone)
+        norm_phone = normalize_phone_number(raw_target)
         existing = (
             await db.execute(select(InboundRoute).where(InboundRoute.user_id == user.id))
         ).scalars().first()
@@ -222,7 +226,7 @@ async def register(
     await db.commit()
     await db.refresh(new_user)
 
-    # 3. Create initial email verification code & phone OTP
+    # 3. Create initial email verification code & phone OTP (dispatch email in background for instant signup speed)
     try:
         email_code = await CommunicationService.create_verification_code(
             db=db,
@@ -232,7 +236,14 @@ async def register(
             expiry_minutes=15,
             cooldown_seconds=0
         )
-        await CommunicationService.send_email_verification(new_user.email, email_code, new_user.full_name)
+
+        async def _send_reg_email_bg(to_email: str, code_val: str, name_val: str) -> None:
+            try:
+                await CommunicationService.send_email_verification(to_email, code_val, name_val)
+            except Exception as bg_exc:
+                logger.warning("Background verification email dispatch note for %s: %s", to_email, bg_exc)
+
+        background_tasks.add_task(_send_reg_email_bg, new_user.email, email_code, new_user.full_name)
 
         if new_user.phone:
             await CommunicationService.dispatch_phone_otp(

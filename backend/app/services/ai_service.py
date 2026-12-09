@@ -528,8 +528,8 @@ class AIService:
             f"Call purpose: '{call_purpose or 'General assistance'}'. "
             f"Special instructions: '{ai_instructions or 'Be helpful, accurate, and concise'}'. "
             f"Approved owner notes: {', '.join(approved_memories or []) or 'none'}. "
-            "Respond naturally in 1-2 short spoken sentences suitable for text-to-speech, confirm what you noted, "
-            "and ask one brief clarifying or follow-up question unless done."
+            "Respond naturally in 1-2 short spoken sentences suitable for text-to-speech. "
+            "Confirm what you noted and actively ask what specific requirements, help, project details, or callback timing the caller needs from the owner."
         )
         messages: List[Dict[str, str]] = [{"role": "system", "content": sys_msg}]
         for item in (history_turns or [])[-6:]:
@@ -600,7 +600,7 @@ class AIService:
 
     @staticmethod
     def extract_summary_and_action_items(transcript: str) -> Dict[str, Any]:
-        """Extracts grounded summary and follow-up action items from real call transcription."""
+        """Extracts grounded summary, caller requirements, and follow-up action items from real call transcription."""
         clean = (transcript or "").strip()
         if not clean:
             return {
@@ -608,10 +608,19 @@ class AIService:
                 "action_items": [],
             }
 
+        caller_lines = [
+            line.split(":", 1)[1].strip()
+            for line in clean.splitlines()
+            if line.strip().startswith(("Caller:", "Recipient:", "User:")) and ":" in line
+        ]
+        focus_text = " ".join(caller_lines).strip() if caller_lines else clean
         lower = clean.lower()
-        sentences = [s.strip() for s in re.split(r"[.!?।\n]+", clean) if s.strip()]
-        summary = f"Summary: {sentences[0][:240]}" if sentences else f"Summary: {clean[:240]}"
+        sentences = [s.strip() for s in re.split(r"[.!?।\n]+", focus_text) if s.strip()]
+        prefix = "Caller Requirements" if caller_lines else "Summary"
+        summary = f"{prefix}: {sentences[0][:240]}" if sentences else f"{prefix}: {focus_text[:240]}"
         action_items: List[str] = []
+        if caller_lines:
+            action_items.append(f"Caller request: {caller_lines[0][:140]}")
         if any(k in lower for k in ("appointment", "meeting", "confirm", "tomorrow", "schedule")):
             action_items.append("Confirm scheduled date/time noted during the call")
         if any(k in lower for k in ("call back", "callback", "follow up", "reschedule", "later", "busy")):

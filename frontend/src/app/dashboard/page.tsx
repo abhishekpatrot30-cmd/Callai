@@ -38,28 +38,49 @@ import type {
   UserPreference,
 } from "@/types/assistant";
 
+interface DashboardSnapshot {
+  callHistory: any[];
+  voicemails: any[];
+  analyticsTrend: any[];
+  preferences: UserPreference | null;
+  inboundRoutes: InboundRoute[];
+  memories: AssistantMemory[];
+  notifications: NotificationItem[];
+  unreadNotifications: number;
+  aiOnline: boolean;
+  activeProviderLabel?: string;
+  telephonyProvider: string;
+  telephonyFromNumber: string | null;
+  contacts: any[];
+}
+
+let _dashCache: { userId: number; ts: number; data: DashboardSnapshot } | null = null;
+
 export default function DashboardPage() {
   const { user, isLoading: authLoading, logout } = useAuth();
   const router = useRouter();
 
-  const [isLoading, setIsLoading] = useState(true);
+  const cachedForUser: DashboardSnapshot | null =
+    user && _dashCache && _dashCache.userId === user.id ? _dashCache.data : null;
+
+  const [isLoading, setIsLoading] = useState(!cachedForUser);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Real Backend State
-  const [callHistory, setCallHistory] = useState<any[]>([]);
-  const [voicemails, setVoicemails] = useState<any[]>([]);
-  const [analyticsTrend, setAnalyticsTrend] = useState<any[]>([]);
-  const [preferences, setPreferences] = useState<UserPreference | null>(null);
-  const [inboundRoutes, setInboundRoutes] = useState<InboundRoute[]>([]);
-  const [memories, setMemories] = useState<AssistantMemory[]>([]);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadNotifications, setUnreadNotifications] = useState(0);
-  const [aiOnline, setAiOnline] = useState(false);
-  const [activeProviderLabel, setActiveProviderLabel] = useState<string | undefined>(undefined);
-  const [telephonyProvider, setTelephonyProvider] = useState("mock");
-  const [telephonyFromNumber, setTelephonyFromNumber] = useState<string | null>(null);
-  const [contacts, setContacts] = useState<any[]>([]);
+  const [callHistory, setCallHistory] = useState<any[]>(cachedForUser?.callHistory || []);
+  const [voicemails, setVoicemails] = useState<any[]>(cachedForUser?.voicemails || []);
+  const [analyticsTrend, setAnalyticsTrend] = useState<any[]>(cachedForUser?.analyticsTrend || []);
+  const [preferences, setPreferences] = useState<UserPreference | null>(cachedForUser?.preferences || null);
+  const [inboundRoutes, setInboundRoutes] = useState<InboundRoute[]>(cachedForUser?.inboundRoutes || []);
+  const [memories, setMemories] = useState<AssistantMemory[]>(cachedForUser?.memories || []);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(cachedForUser?.notifications || []);
+  const [unreadNotifications, setUnreadNotifications] = useState<number>(cachedForUser?.unreadNotifications ?? 0);
+  const [aiOnline, setAiOnline] = useState(Boolean(cachedForUser?.aiOnline));
+  const [activeProviderLabel, setActiveProviderLabel] = useState<string | undefined>(cachedForUser?.activeProviderLabel);
+  const [telephonyProvider, setTelephonyProvider] = useState(cachedForUser?.telephonyProvider || "mock");
+  const [telephonyFromNumber, setTelephonyFromNumber] = useState<string | null>(cachedForUser?.telephonyFromNumber || null);
+  const [contacts, setContacts] = useState<any[]>(cachedForUser?.contacts || []);
 
   // Interactive UI States
   const [aiState, setAiState] = useState<AIAssistantState>("idle");
@@ -154,6 +175,28 @@ export default function DashboardPage() {
             ? "ready"
             : "offline"
         );
+
+        if (user?.id) {
+          _dashCache = {
+            userId: user.id,
+            ts: Date.now(),
+            data: {
+              callHistory: Array.isArray(historyRes) ? historyRes : [],
+              voicemails: Array.isArray(vmRes) ? vmRes : [],
+              analyticsTrend: analyticsRes?.activity_trend || [],
+              preferences: prefRes,
+              inboundRoutes: resolvedRoutes,
+              memories: Array.isArray(memRes) ? memRes : [],
+              notifications: notifRes?.items || [],
+              unreadNotifications: notifRes?.unread_count || 0,
+              aiOnline: online,
+              activeProviderLabel: healthyProviders[0]?.display_name || healthyProviders[0]?.provider,
+              telephonyProvider: healthRes?.telephony_provider || "mock",
+              telephonyFromNumber: healthRes?.telephony_from_number || null,
+              contacts: Array.isArray(contactsRes) ? contactsRes : [],
+            },
+          };
+        }
       } catch (err: any) {
         if (err?.status === 401) {
           router.push("/login");
@@ -166,7 +209,7 @@ export default function DashboardPage() {
         setIsRefreshing(false);
       }
     },
-    [router, user?.phone, user?.phone_verified]
+    [router, user?.id, user?.phone, user?.phone_verified]
   );
 
   useEffect(() => {

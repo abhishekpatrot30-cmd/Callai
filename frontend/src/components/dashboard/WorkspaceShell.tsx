@@ -33,13 +33,22 @@ function getWorkspaceTitle(pathname: string): string {
   return "CallMate AI";
 }
 
+let _shellCache: {
+  userId: number;
+  ts: number;
+  notifications: NotificationItem[];
+  unreadCount: number;
+  aiState: AIAssistantState;
+} | null = null;
+
 export default function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/dashboard";
   const { user, logout } = useAuth();
 
-  const [aiState, setAiState] = useState<AIAssistantState>("ready");
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const cachedShell = user && _shellCache && _shellCache.userId === user.id ? _shellCache : null;
+  const [aiState, setAiState] = useState<AIAssistantState>(cachedShell?.aiState || "ready");
+  const [notifications, setNotifications] = useState<NotificationItem[]>(cachedShell?.notifications || []);
+  const [unreadCount, setUnreadCount] = useState(cachedShell?.unreadCount || 0);
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
   const [recentCalls, setRecentCalls] = useState<any[]>([]);
   const [dismissedIncomingIds, setDismissedIncomingIds] = useState<number[]>([]);
@@ -55,7 +64,15 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
       setUnreadCount(notifRes?.unread_count || 0);
       const providers = aiCapRes?.providers || [];
       const healthy = providers.some((p: any) => p.configured && p.healthy);
-      setAiState(healthy ? "ready" : "offline");
+      const nextState: AIAssistantState = healthy ? "ready" : "offline";
+      setAiState(nextState);
+      _shellCache = {
+        userId: user.id,
+        ts: Date.now(),
+        notifications: notifRes?.items || [],
+        unreadCount: notifRes?.unread_count || 0,
+        aiState: nextState,
+      };
     } catch {
       // Keep non-blocking workspace shell resilient
     }
