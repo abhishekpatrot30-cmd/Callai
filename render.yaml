@@ -98,6 +98,6 @@ services:
         fromService:
           type: web
           name: callmate-backend
-          property: hostport
+          property: host
       - key: ENABLE_HSTS
         value: "true"

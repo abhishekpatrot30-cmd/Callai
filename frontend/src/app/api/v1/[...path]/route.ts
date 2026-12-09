@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveServerBackendBase } from "@/lib/backend-url";
+import { getBackendUrlMissingPayload, getServerBackendBase } from "@/lib/api-config";
 
 export const dynamic = "force-dynamic";
 
@@ -7,15 +7,9 @@ async function proxyRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> }
 ) {
-  const backendBase = resolveServerBackendBase();
+  const backendBase = getServerBackendBase();
   if (!backendBase) {
-    return NextResponse.json(
-      {
-        detail:
-          "Backend API URL is not configured on the frontend server. Set BACKEND_URL or NEXT_PUBLIC_API_URL to your Render backend URL.",
-      },
-      { status: 502 }
-    );
+    return NextResponse.json(getBackendUrlMissingPayload(), { status: 502 });
   }
 
   const { path } = await context.params;

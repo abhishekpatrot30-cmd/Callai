@@ -156,7 +156,7 @@ export async function fetchCallSettings(userContext?: {
     api.listVoicemails(),
     api.listNotifications({ limit: 15 }),
     api.listContacts(undefined, 0, 100),
-    fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)),
+    api.getHealth().catch(() => null),
   ]);
 
   const backendReachable =
@@ -303,7 +303,7 @@ export async function fetchPhoneNumbers(): Promise<PhoneNumberBundle> {
   const [routes, memories, health] = await Promise.all([
     api.listInboundRoutes(),
     api.listAssistantMemories(),
-    fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    api.getHealth().catch(() => null),
   ]);
   const dedicatedRoute = routes.find((r) => r.is_active) || routes[0] || null;
   const simMem = memories.find((m) => m.memory_key === SIM_MEMORY_KEY);
@@ -352,7 +352,7 @@ export async function testPhoneConnection(
 }> {
   const [routes, health] = await Promise.all([
     api.listInboundRoutes(),
-    fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)),
+    api.getHealth().catch(() => null),
   ]);
   const activeRoute =
     routes.find((r) => r.id === dedicatedRoute?.id && r.is_active) ||

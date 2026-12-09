@@ -1,29 +1,6 @@
-function normalizeApiUrl(raw: string): string {
-  const clean = raw.trim().replace(/\/+$/, "");
-  if (!clean) return "";
-  if (clean.startsWith("http://") || clean.startsWith("https://")) {
-    if (clean.endsWith("/api/v1")) return clean;
-    if (clean.endsWith("/api")) return `${clean}/v1`;
-    return `${clean}/api/v1`;
-  }
-  return clean;
-}
+import { getClientApiBase } from "@/lib/api-config";
 
-function resolveApiBase(): string {
-  const publicUrl = normalizeApiUrl(process.env.NEXT_PUBLIC_API_URL || "");
-  if (publicUrl) return publicUrl;
-  const publicBackend = normalizeApiUrl(process.env.NEXT_PUBLIC_BACKEND_URL || "");
-  if (publicBackend) return publicBackend;
-  if (typeof window !== "undefined") {
-    return "/api/v1";
-  }
-  const serverBackend = normalizeApiUrl(
-    process.env.BACKEND_URL || process.env.BACKEND_PUBLIC_URL || "http://127.0.0.1:8000"
-  );
-  return serverBackend || "http://127.0.0.1:8000/api/v1";
-}
-
-const API_BASE = resolveApiBase();
+const API_BASE = getClientApiBase();
 
 import type { AssistantLanguageOption, SupportedLanguageCode } from "@/lib/languages";
 import type {
@@ -243,6 +220,9 @@ async function request<T>(
 
 // API methods
 export const api = {
+  // System Health
+  getHealth: () => request<any>("/health", {}, 0, false),
+
   // Auth
   register: (data: any) => request<any>("/auth/register", { method: "POST", body: JSON.stringify(data) }),
   login: (data: any) => request<any>("/auth/login", { method: "POST", body: JSON.stringify(data) }),

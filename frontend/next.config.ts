@@ -57,43 +57,6 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  async rewrites() {
-    const candidates = [
-      process.env.BACKEND_URL,
-      process.env.BACKEND_PUBLIC_URL,
-      process.env.NEXT_PUBLIC_BACKEND_URL,
-      process.env.RENDER_BACKEND_URL,
-      process.env.API_URL,
-      process.env.NEXT_PUBLIC_API_URL,
-    ];
-    let rawBackend = "";
-    for (const c of candidates) {
-      const cleaned = (c || "").trim();
-      if (cleaned && !cleaned.startsWith("/")) {
-        rawBackend = cleaned.replace(/\/+$/, "").replace(/\/api(\/v1)?\/?$/i, "").replace(/\/+$/, "");
-        break;
-      }
-    }
-    if (!rawBackend) {
-      return [];
-    }
-    const hostOnly = rawBackend.split(":")[0] || "";
-    const isInternal = !hostOnly.includes(".") || hostOnly === "localhost" || rawBackend.endsWith(".internal");
-    const backendUrl =
-      rawBackend.startsWith("http://") || rawBackend.startsWith("https://")
-        ? rawBackend
-        : `${isInternal ? "http" : "https"}://${rawBackend}`;
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${backendUrl}/api/v1/:path*`,
-      },
-      {
-        source: "/health",
-        destination: `${backendUrl}/health`,
-      },
-    ];
-  },
 };
 
 export default nextConfig;

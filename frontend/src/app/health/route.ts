@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
-import { resolveServerBackendBase } from "@/lib/backend-url";
+import { getBackendUrlMissingPayload, getServerBackendBase } from "@/lib/api-config";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const backendBase = resolveServerBackendBase();
+  const backendBase = getServerBackendBase();
   if (!backendBase) {
-    return NextResponse.json(
-      { status: "misconfigured", detail: "Set BACKEND_URL or NEXT_PUBLIC_API_URL to your Render backend URL." },
-      { status: 502 }
-    );
+    return NextResponse.json(getBackendUrlMissingPayload(), { status: 502 });
   }
   try {
     const res = await fetch(`${backendBase}/health`, { cache: "no-store" });

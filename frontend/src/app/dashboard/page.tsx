@@ -110,7 +110,7 @@ export default function DashboardPage() {
           api.listNotifications({ limit: 15 }).catch(() => ({ items: [], unread_count: 0, total: 0 })),
           api.getAiCapabilities().catch(() => null),
           api.listContacts(undefined, 0, 100).catch(() => []),
-          fetch("/api/v1/health").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          api.getHealth().catch(() => null),
         ]);
 
         setCallHistory(Array.isArray(historyRes) ? historyRes : []);
