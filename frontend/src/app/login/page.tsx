@@ -157,10 +157,10 @@ export default function LoginPage() {
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {otpChannel === "google"
-              ? "Sign in quickly with your Google email"
+              ? "Sign in with a verification OTP sent to your email"
               : otpChannel === "phone"
-              ? "Sign in quickly with your registered phone number"
-              : "Login to your account with email or mobile number"}
+              ? "Sign in with a verification OTP sent to your mobile number"
+              : "Login with password or verify via Email / Phone OTP"}
           </p>
         </div>
 
@@ -220,7 +220,16 @@ export default function LoginPage() {
                   className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
                 />
               </div>
-              <p className="text-[11px] text-slate-400 mt-1">Accepts standard email or 10-digit / +91 mobile number</p>
+              <div className="flex items-center justify-between mt-1">
+                <p className="text-[11px] text-slate-400">Accepts any email or 10-digit / +91 mobile number</p>
+                <button
+                  type="button"
+                  onClick={() => openOtpChannel(identifier.includes("@") ? "google" : "phone")}
+                  className="text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                >
+                  Login with OTP instead →
+                </button>
+              </div>
             </div>
 
             <div>
@@ -311,7 +320,7 @@ export default function LoginPage() {
                   htmlFor="otp-identifier"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  {otpChannel === "google" ? "Registered Google Email Address" : "Registered Phone Number"}
+                  {otpChannel === "google" ? "Registered Email Address (Gmail / Google / Any)" : "Registered Phone Number"}
                 </label>
                 <div className="relative">
                   {otpChannel === "google" ? (
@@ -417,7 +426,7 @@ export default function LoginPage() {
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.2-1.4 3.6-5.4 3.6-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.2 14.6 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12z" />
               </svg>
-              <span>Login with Google</span>
+              <span>Login with Email / Google OTP</span>
             </button>
 
             <button
@@ -430,7 +439,7 @@ export default function LoginPage() {
               }`}
             >
               <Phone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Login with Phone</span>
+              <span>Login with Phone OTP</span>
             </button>
           </div>
         </div>

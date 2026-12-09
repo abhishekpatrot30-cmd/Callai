@@ -61,12 +61,12 @@ class OnboardingRequest(BaseModel):
 
 
 class OtpLoginRequest(BaseModel):
-    channel: Literal["google", "phone"]
+    channel: Literal["google", "email", "phone"]
     identifier: str = Field(min_length=3, max_length=255)
 
 
 class OtpLoginVerifyRequest(BaseModel):
-    channel: Literal["google", "phone"]
+    channel: Literal["google", "email", "phone"]
     identifier: str = Field(min_length=3, max_length=255)
     code: str = Field(min_length=6, max_length=12, pattern=r"^\d{6,12}$")
     remember_me: bool = False

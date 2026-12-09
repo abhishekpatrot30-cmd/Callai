@@ -18,7 +18,6 @@ import {
   Trash2,
   Loader2,
   Sparkles,
-  Users,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -50,7 +49,6 @@ interface ContactFormModalProps {
   onClose: () => void;
   onSaveSuccess: (savedContact: any) => void;
   initialData?: ContactFormData | null;
-  onOpenShareList?: () => void;
 }
 
 const COUNTRY_OPTIONS = [
@@ -106,7 +104,6 @@ export default function ContactFormModal({
   onClose,
   onSaveSuccess,
   initialData,
-  onOpenShareList,
 }: ContactFormModalProps) {
   const { user } = useAuth();
   const isEditMode = Boolean(initialData && initialData.id);
@@ -205,9 +202,12 @@ export default function ContactFormModal({
     }
   }, [isOpen, initialData, user?.email, user?.preferred_language]);
 
-  // Live auto-lookup: whenever an email is entered, automatically display all linked phone numbers/contacts
+  // Live auto-lookup: only runs when Settings profile/contact permission is allowed
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !user?.allow_profile_sharing) {
+      setEmailLookup({ loading: false, contacts: [], sharedUser: null });
+      return;
+    }
     const clean = email.trim().toLowerCase();
     const emailRegex = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
     if (!clean || !emailRegex.test(clean)) {
@@ -254,7 +254,7 @@ export default function ContactFormModal({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, email, isEditMode]);
+  }, [isOpen, email, isEditMode, user?.allow_profile_sharing]);
 
   if (!isOpen) return null;
 
@@ -415,30 +415,6 @@ export default function ContactFormModal({
 
         {/* Form Body - Scrollable */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
-          {!isEditMode && onOpenShareList && (
-            <div className="p-3 rounded-2xl border border-brand-200 dark:border-brand-800/70 bg-brand-50/60 dark:bg-brand-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <p className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
-                  <span>Want to add your entire phone or Google contact list?</span>
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Share all contacts at once via Device Contact Picker, .vcf/.csv upload, or bulk list paste.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenShareList();
-                }}
-                className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-500 hover:to-indigo-500 shadow-xs shrink-0 transition-all"
-              >
-                Share All Contact List
-              </button>
-            </div>
-          )}
-
           {errorMessage && (
             <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -588,8 +564,18 @@ export default function ContactFormModal({
             </div>
           )}
 
-          {/* Auto-Display Linked Contacts & Phone Numbers for Typed Email */}
-          {(emailLookup.loading ||
+          {/* Auto-Display Linked Contact Details Based on Email (Only after Settings permission is granted) */}
+          {!user?.allow_profile_sharing && email.trim().includes("@") ? (
+            <div className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>Allow Email &amp; Contact permissions in Settings to automatically display all saved contact details for this email.</span>
+              <a
+                href="/settings"
+                className="font-bold underline shrink-0"
+              >
+                Settings
+              </a>
+            </div>
+          ) : (emailLookup.loading ||
             emailLookup.contacts.length > 0 ||
             emailLookup.sharedUser) && (
             <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
@@ -602,8 +588,8 @@ export default function ContactFormModal({
                   )}
                   <span>
                     {emailLookup.loading
-                      ? "Checking contacts linked to this email..."
-                      : `Auto-Detected ${emailLookup.contacts.length} Linked Phone${
+                      ? "Loading contact details for this email..."
+                      : `Auto-Detected ${emailLookup.contacts.length} Contact Record${
                           emailLookup.contacts.length === 1 ? "" : "s"
                         } for ${email.trim().toLowerCase()}`}
                   </span>
@@ -611,16 +597,25 @@ export default function ContactFormModal({
               </div>
 
               {emailLookup.contacts.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="space-y-1.5">
                   {emailLookup.contacts.map((c: any) => (
-                    <span
+                    <div
                       key={c.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-slate-800 dark:text-slate-100"
+                      className="px-3 py-2 rounded-xl text-[11px] bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-slate-800 dark:text-slate-100 space-y-0.5"
                     >
-                      <Phone className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                      <span>{c.name}:</span>
-                      <span className="font-mono font-bold">{c.phone}</span>
-                    </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold">{c.name}</span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{c.phone}</span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {[c.company, c.city, c.country, c.relationship_type].filter(Boolean).join(" • ") || "Saved contact"}
+                      </p>
+                      {c.notes && (
+                        <p className="text-[10px] italic text-slate-500 dark:text-slate-400 truncate">
+                          Note: {c.notes}
+                        </p>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}

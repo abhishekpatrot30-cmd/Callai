@@ -860,19 +860,19 @@ async def request_otp_login(
     is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
     is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
 
-    if channel == "google":
+    if channel in ("google", "email"):
         email_clean = raw_id.lower()
         if "@" not in email_clean or "." not in email_clean.split("@", 1)[1]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please enter a valid Google email address.",
+                detail="Please enter a valid email address.",
             )
         res = await db.execute(select(User).where(User.email == email_clean))
         user = res.scalars().first()
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="No registered account found for this Google email. Please register first.",
+                detail="No registered account found for this email. Please register first.",
             )
         if user.status == UserStatus.SUSPENDED:
             raise HTTPException(
@@ -992,7 +992,7 @@ async def verify_otp_login(
     raw_id = payload.identifier.strip()
 
     user: Optional[User] = None
-    if channel == "google":
+    if channel in ("google", "email"):
         email_clean = raw_id.lower()
         res = await db.execute(select(User).where(User.email == email_clean))
         user = res.scalars().first()
@@ -1010,7 +1010,7 @@ async def verify_otp_login(
             detail="Your account has been suspended. Please contact support.",
         )
 
-    if channel == "google":
+    if channel in ("google", "email"):
         await CommunicationService.verify_code(
             db=db,
             user_id=user.id,

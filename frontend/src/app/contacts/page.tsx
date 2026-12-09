@@ -98,6 +98,12 @@ export default function ContactsPage() {
   const [isPermissionModalOpen, setIsPermissionModalOpen] = useState(false);
   const [pendingPermissionTarget, setPendingPermissionTarget] = useState<"add" | "share" | null>(null);
   const [permissionsAcked, setPermissionsAcked] = useState(false);
+  const [emailDetailsPanel, setEmailDetailsPanel] = useState<{
+    email: string;
+    loading: boolean;
+    contacts: ContactItem[];
+    sharedUser: any | null;
+  } | null>(null);
   const [viewingContact, setViewingContact] = useState<ContactItem | null>(null);
   const [deletingContact, setDeletingContact] = useState<ContactItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -173,6 +179,38 @@ export default function ContactsPage() {
       setPermissionsAcked(ack && Boolean(user.allow_profile_sharing));
     }
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !user.allow_profile_sharing) {
+      setEmailDetailsPanel(null);
+      return;
+    }
+    const clean = debouncedSearch.trim().toLowerCase();
+    const emailRegex = /^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$/;
+    if (!clean || !emailRegex.test(clean)) {
+      setEmailDetailsPanel(null);
+      return;
+    }
+    let cancelled = false;
+    setEmailDetailsPanel({ email: clean, loading: true, contacts: [], sharedUser: null });
+    api
+      .findContactsByEmail(clean)
+      .then((res) => {
+        if (cancelled) return;
+        setEmailDetailsPanel({
+          email: clean,
+          loading: false,
+          contacts: Array.isArray(res?.contacts) ? res.contacts : [],
+          sharedUser: res?.shared_user || null,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setEmailDetailsPanel(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, debouncedSearch]);
 
   const shouldPromptPermissionFirst = () => {
     if (typeof window === "undefined") return false;
@@ -499,6 +537,75 @@ export default function ContactsPage() {
           </div>
         </div>
       </div>
+
+      {/* Automatic Email-Based Contact Details Panel (shown after Settings permission is granted) */}
+      {debouncedSearch.includes("@") && !user?.allow_profile_sharing && (
+        <div className="glass-card p-4 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <span>
+            Allow <strong>Email-Based Contact Lookup &amp; Profile Sharing</strong> in Settings to automatically display all saved contact details for this email.
+          </span>
+          <Link
+            href="/settings"
+            className="px-3.5 py-1.5 rounded-xl font-bold bg-amber-600 text-white hover:bg-amber-500 transition-colors"
+          >
+            Open Settings
+          </Link>
+        </div>
+      )}
+
+      {emailDetailsPanel && (
+        <div className="glass-card p-5 rounded-3xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {emailDetailsPanel.loading
+                  ? `Loading contact details for ${emailDetailsPanel.email}...`
+                  : `All Contact Details Linked to ${emailDetailsPanel.email} (${emailDetailsPanel.contacts.length})`}
+              </h2>
+            </div>
+            {emailDetailsPanel.sharedUser && (
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
+                Profile: {emailDetailsPanel.sharedUser.full_name}
+                {emailDetailsPanel.sharedUser.phone ? ` • ${emailDetailsPanel.sharedUser.phone}` : ""}
+              </span>
+            )}
+          </div>
+
+          {!emailDetailsPanel.loading && emailDetailsPanel.contacts.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {emailDetailsPanel.contacts.map((item) => (
+                <div
+                  key={`email-det-${item.id}`}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/60 space-y-1 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">{item.name}</span>
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{item.phone}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {[
+                      item.company || item.organization,
+                      item.city,
+                      item.country,
+                      `Lang: ${(item.preferred_language || "en").toUpperCase()}`,
+                      item.relationship_type,
+                    ]
+                      .filter(Boolean)
+                      .join(" • ")}
+                  </p>
+                  {item.street_address && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{item.street_address}</p>
+                  )}
+                  {item.notes && (
+                    <p className="text-[11px] italic text-slate-600 dark:text-slate-300">Note: {item.notes}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Content Area */}
       <div className="glass-card p-6 rounded-3xl border border-slate-200/90 dark:border-slate-800/80 shadow-card">
@@ -832,7 +939,6 @@ export default function ContactsPage() {
         onClose={() => setIsFormModalOpen(false)}
         onSaveSuccess={handleSaveSuccess}
         initialData={editingContact}
-        onOpenShareList={openShareListModal}
       />
 
       {/* Device Contact Import Modal */}
