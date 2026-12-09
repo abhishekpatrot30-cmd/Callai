@@ -842,6 +842,57 @@ async def test_login_auto_connects_phone_and_blocks_self_calling(
     assert "own" in dial_self.json()["detail"].lower()
 
 
+@pytest.mark.asyncio
+async def test_telephony_async_client_sends_valid_async_form_requests(monkeypatch):
+    import httpx
+    from backend.app.services.telephony_service import TelephonyService
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            {
+                "url": str(request.url),
+                "content_type": request.headers.get("content-type", ""),
+                "body": request.read().decode("utf-8"),
+            }
+        )
+        return httpx.Response(201, json={"sid": "CA_MOCK_ASYNC_123", "status": "queued"})
+
+    orig_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(orig_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr(settings, "TELEPHONY_PROVIDER", "twilio")
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "TELEPHONY_ACCOUNT_SID", "AC_TEST_123456")
+    monkeypatch.setattr(settings, "TELEPHONY_AUTH_TOKEN", "auth_token_123")
+    monkeypatch.setattr(settings, "TELEPHONY_FROM_NUMBER", "+15005550006")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    call_res = await TelephonyService.initiate_call(
+        to_phone="+919876543210",
+        message_text="Hello from CallMate AI",
+        schedule_id=42,
+    )
+    assert call_res["success"] is True
+    assert call_res["call_sid"] == "CA_MOCK_ASYNC_123"
+    assert len(captured) == 1
+    assert "application/x-www-form-urlencoded" in captured[0]["content_type"]
+    assert "StatusCallbackEvent=initiated" in captured[0]["body"]
+    assert "StatusCallbackEvent=completed" in captured[0]["body"]
+
+    sms_res = await TelephonyService.send_sms("+919876543210", "Test SMS")
+    assert sms_res["success"] is True
+    assert sms_res["message_sid"] == "CA_MOCK_ASYNC_123"
+    assert len(captured) == 2
+
+
+
 
 
 

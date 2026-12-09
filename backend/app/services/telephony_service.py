@@ -162,12 +162,12 @@ class TelephonyService:
                         ("StatusCallbackEvent", "answered"),
                         ("StatusCallbackEvent", "completed"),
                     ]
-                    headers = {}
+                    headers = {"Content-Type": "application/x-www-form-urlencoded"}
                     if idempotency_key:
                         headers["Idempotency-Key"] = idempotency_key[:128]
 
                     async with httpx.AsyncClient(timeout=15.0) as client:
-                        resp = await client.post(url, data=data, auth=auth, headers=headers)
+                        resp = await client.post(url, content=urlencode(data), auth=auth, headers=headers)
                         if resp.status_code in (200, 201):
                             call_data = resp.json()
                             return {
@@ -232,7 +232,7 @@ class TelephonyService:
                 import httpx
 
                 url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
-                data = [("To", to_phone), ("From", from_number), ("Body", (body or "")[:1600])]
+                data = {"To": to_phone, "From": from_number, "Body": (body or "")[:1600]}
                 headers = {"Idempotency-Key": idempotency_key[:128]} if idempotency_key else {}
                 async with httpx.AsyncClient(timeout=15.0) as client:
                     resp = await client.post(url, data=data, auth=(account_sid, auth_token), headers=headers)
