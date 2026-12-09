@@ -13,9 +13,7 @@ import {
   ArrowRight,
   AlertCircle,
   Eye,
-  EyeOff,
-  CheckCircle2,
-  Check
+  EyeOff
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";

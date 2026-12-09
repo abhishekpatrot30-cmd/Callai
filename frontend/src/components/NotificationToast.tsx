@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { CheckCircle2, PhoneCall, X, AlertTriangle } from "lucide-react";
+import { PhoneCall, X, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { api, getStoredToken } from "@/lib/api";
 

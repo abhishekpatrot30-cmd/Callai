@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { CheckCircle2, Clock, RefreshCw, Shield, UserPlus, Loader2 } from "lucide-react";
+import { Clock, RefreshCw, Shield, UserPlus, Loader2 } from "lucide-react";
 import type { InboundRoute } from "@/types/assistant";
 
 interface WelcomeSectionProps {

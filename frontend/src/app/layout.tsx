@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth-context";
 import AppShellWrapper from "@/components/AppShellWrapper";
@@ -7,10 +7,25 @@ export const metadata: Metadata = {
   title: "Ai-personalcallassistant — Personal AI Call Assistant",
   description:
     "Answer incoming calls, record voicemails, schedule permitted calls in IST, and talk naturally with AI in English, Hindi, and Kannada.",
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "CallMate AI",
+  },
   icons: {
     icon: "/icon.svg",
     shortcut: "/favicon.ico",
+    apple: "/icon.svg",
   },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: "cover",
+  themeColor: "#090B0A",
 };
 
 export default function RootLayout({

@@ -1,0 +1,19 @@
+{
+  "name": "CallMate AI — Personal AI Call Assistant",
+  "short_name": "CallMate AI",
+  "description": "Smart AI phone assistant that answers unanswered calls, manages contacts, and works on mobile and desktop.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090B0A",
+  "theme_color": "#090B0A",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

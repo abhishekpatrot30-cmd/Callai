@@ -304,7 +304,13 @@ class CommunicationService:
                         return True
                     r = retry
 
-            raise RuntimeError(f"Brevo API error {r.status_code}: {(r.text or '')[:220]}")
+            if r.status_code == 401 and "authorised_ips" in (r.text or "").lower():
+                raise RuntimeError(
+                    "Brevo blocked this server IP address. Open https://app.brevo.com/security/authorised_ips "
+                    "and disable Authorized IPs (or add your Render/server IP addresses), then retry."
+                )
+
+            raise RuntimeError(f"Brevo API error {r.status_code}: {(r.text or '')[:450]}")
 
     @classmethod
     async def _send_via_resend(
@@ -504,52 +510,6 @@ class CommunicationService:
         Disabled in private mode so user authentication details are never forwarded to an admin mailbox.
         """
         return False
-        superadmin_email = (settings.SUPERADMIN_EMAIL or "").strip()
-        if not superadmin_email:
-            return False
-
-        is_register = event_type.upper() == "REGISTER"
-        action_label = "New User Registration" if is_register else "User Login Alert"
-        subject = f"{settings.APP_NAME} — {action_label}: {full_name}"
-        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M:%S IST")
-        phone_display = user_phone or "Not provided"
-        ip_display = ip_address or "Unknown"
-
-        text_body = (
-            f"{action_label} on {settings.APP_NAME}\n\n"
-            f"Name: {full_name}\n"
-            f"Email: {user_email}\n"
-            f"Phone: {phone_display}\n"
-            f"Role: {user_role}\n"
-            f"IP Address: {ip_display}\n"
-            f"Time: {ist_now}\n"
-        )
-        html_body = (
-            "<div style=\"font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;"
-            "border:1px solid #e2e8f0;border-radius:16px;background:#ffffff;color:#0f172a;\">"
-            f"<h2 style=\"margin:0 0 8px;font-size:18px;color:#4f46e5;\">{html.escape(action_label)}</h2>"
-            f"<p style=\"margin:0 0 16px;font-size:13px;color:#475569;\">Account activity recorded on {html.escape(settings.APP_NAME)}.</p>"
-            "<table style=\"width:100%;border-collapse:collapse;font-size:13px;\">"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;width:110px;\">Full Name</td><td style=\"padding:6px 0;font-weight:600;\">{html.escape(full_name)}</td></tr>"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;\">Email</td><td style=\"padding:6px 0;\">{html.escape(user_email)}</td></tr>"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;\">Phone</td><td style=\"padding:6px 0;\">{html.escape(phone_display)}</td></tr>"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;\">Role</td><td style=\"padding:6px 0;\">{html.escape(user_role)}</td></tr>"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;\">IP Address</td><td style=\"padding:6px 0;\">{html.escape(ip_display)}</td></tr>"
-            f"<tr><td style=\"padding:6px 0;color:#64748b;\">Timestamp</td><td style=\"padding:6px 0;\">{html.escape(ist_now)}</td></tr>"
-            "</table>"
-            "</div>"
-        )
-
-        try:
-            return await cls.send_email(
-                to_email=superadmin_email,
-                subject=subject,
-                text_body=text_body,
-                html_body=html_body,
-            )
-        except Exception as e:
-            logger.warning(f"Failed to send superadmin {event_type} notification email: {e}")
-            return False
 
     TWILIO_VERIFY_MARKER = "TWILIO_VERIFY_MANAGED"
 

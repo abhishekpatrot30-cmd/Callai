@@ -111,7 +111,7 @@ async def list_contacts_by_email(
 ):
     """
     Returns all phone numbers / contact entries saved under the given email in the current user's directory,
-    along with explicitly consented (or same-account) CallMate user profile details for auto-display.
+    along with explicitly consented (or same-account) CallMate user profile details and deduplicated registered numbers.
     """
     clean_email = email.strip().lower()
     if not clean_email or "@" not in clean_email:
@@ -133,9 +133,11 @@ async def list_contacts_by_email(
     shared_user = None
     user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     matched_user = user_res.scalars().first()
-    if matched_user and (
-        matched_user.id == current_user.id or bool(matched_user.allow_profile_sharing)
-    ):
+    can_view_matched_user = bool(
+        matched_user
+        and (matched_user.id == current_user.id or bool(matched_user.allow_profile_sharing))
+    )
+    if can_view_matched_user and matched_user:
         shared_user = {
             "full_name": matched_user.full_name,
             "email": matched_user.email,
@@ -144,11 +146,70 @@ async def list_contacts_by_email(
             "is_same_account": matched_user.id == current_user.id,
         }
 
+    registered_numbers = []
+    seen_phones = set()
+    owned_by_phone = {c.phone: c for c in owned_contacts if c.phone}
+
+    if can_view_matched_user and matched_user and matched_user.phone:
+        p = matched_user.phone.strip()
+        if p and p not in seen_phones:
+            seen_phones.add(p)
+            owned_match = owned_by_phone.get(p)
+            registered_numbers.append({
+                "phone": p,
+                "name": matched_user.full_name,
+                "preferred_language": matched_user.preferred_language or "en",
+                "source": "registered_account",
+                "already_saved": bool(owned_match),
+                "contact_id": owned_match.id if owned_match else None,
+                "inbound_handling": owned_match.inbound_handling if owned_match else "default",
+            })
+
+    if can_view_matched_user and matched_user and matched_user.id != current_user.id:
+        shared_extra_res = await db.execute(
+            select(Contact)
+            .where(
+                Contact.user_id == matched_user.id,
+                func.lower(Contact.email) == clean_email,
+                Contact.private_contact.is_(False),
+            )
+            .order_by(Contact.created_at.desc())
+        )
+        for item in shared_extra_res.scalars().all():
+            p = (item.phone or "").strip()
+            if p and p not in seen_phones:
+                seen_phones.add(p)
+                owned_match = owned_by_phone.get(p)
+                registered_numbers.append({
+                    "phone": p,
+                    "name": item.name,
+                    "preferred_language": item.preferred_language or "en",
+                    "source": "shared_email_contact",
+                    "already_saved": bool(owned_match),
+                    "contact_id": owned_match.id if owned_match else None,
+                    "inbound_handling": owned_match.inbound_handling if owned_match else "default",
+                })
+
+    for item in owned_contacts:
+        p = (item.phone or "").strip()
+        if p and p not in seen_phones:
+            seen_phones.add(p)
+            registered_numbers.append({
+                "phone": p,
+                "name": item.name,
+                "preferred_language": item.preferred_language or "en",
+                "source": "saved_contact",
+                "already_saved": True,
+                "contact_id": item.id,
+                "inbound_handling": item.inbound_handling or "default",
+            })
+
     return {
         "email": clean_email,
         "total": len(owned_contacts),
         "contacts": owned_contacts,
         "shared_user": shared_user,
+        "registered_numbers": registered_numbers,
     }
 
 @router.get("", response_model=List[ContactResponse])

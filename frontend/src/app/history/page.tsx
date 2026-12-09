@@ -7,10 +7,7 @@ import {
   History,
   Phone,
   Search,
-  Filter,
-  FileText,
   Clock,
-  RotateCcw,
   CheckCircle2,
   AlertTriangle,
   Calendar,
@@ -20,8 +17,7 @@ import {
   Play,
   Pause,
   LayoutGrid,
-  List,
-  Sparkles
+  List
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";

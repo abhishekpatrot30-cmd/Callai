@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   KeyRound,
   Mail,
@@ -12,14 +11,11 @@ import {
   CheckCircle2,
   Phone,
   Eye,
-  EyeOff,
-  RotateCcw
+  EyeOff
 } from "lucide-react";
 import { api } from "@/lib/api";
 
 export default function ForgotPasswordPage() {
-  const router = useRouter();
-
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [identifier, setIdentifier] = useState("");
   const [otpCode, setOtpCode] = useState("");

@@ -289,6 +289,15 @@ export const api = {
         preferred_language: string;
         is_same_account: boolean;
       } | null;
+      registered_numbers?: Array<{
+        phone: string;
+        name: string;
+        preferred_language?: string;
+        source?: string;
+        already_saved?: boolean;
+        contact_id?: number | null;
+        inbound_handling?: string;
+      }>;
     }>(`/contacts/by-email?email=${encodeURIComponent(email.trim().toLowerCase())}`),
   createContact: (data: any) => request<any>("/contacts", { method: "POST", body: JSON.stringify(data) }),
   bulkImportContacts: (contacts: any[]) => request<any>("/contacts/bulk-import", { method: "POST", body: JSON.stringify({ contacts }) }),

@@ -749,11 +749,13 @@ async def test_contacts_by_email_returns_multiple_numbers_and_intent_skips_extra
     assert payload_a["total"] == 2
     assert len(payload_a["contacts"]) == 2
     assert payload_a["shared_user"]["is_same_account"] is True
+    assert len(payload_a["registered_numbers"]) == 3  # 1 account number + 2 contact numbers
 
     by_email_b = await client.get(f"/api/v1/contacts/by-email?email={shared_email}", headers=hdr_b)
     assert by_email_b.status_code == 200
     assert by_email_b.json()["total"] == 0
     assert by_email_b.json()["shared_user"] is None
+    assert by_email_b.json()["registered_numbers"] == []
 
     parsed = await IntentService.parse_command("Explain how CallMate handles multi-number email contacts and 7 languages")
     assert parsed.intent == "GENERAL_HELP"

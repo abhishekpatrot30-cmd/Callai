@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   X,
   Phone,
-  Clock,
   Calendar,
   Sparkles,
   FileText,
@@ -18,11 +17,9 @@ import {
   CheckSquare,
   Shield,
   Radio,
-  ExternalLink,
   User,
   Building2,
-  Mail,
-  Hash
+  Mail
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { getSpeechLangTag } from "@/lib/timezone";

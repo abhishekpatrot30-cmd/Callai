@@ -21,6 +21,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { SUPPORTED_LANGUAGES, type SupportedLanguageCode } from "@/lib/languages";
 import DeviceContactImportModal from "@/components/DeviceContactImportModal";
+import { getContactPermissionAckKey } from "@/components/ContactPermissionModal";
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -110,6 +111,19 @@ export default function OnboardingPage() {
         allow_ai_call_answering: allowAiCallAnswering,
         ai_instructions: aiInstructions.trim() || undefined,
       });
+
+      if (typeof window !== "undefined") {
+        if (allowContactsAccess && allowProfileSharing) {
+          localStorage.setItem(getContactPermissionAckKey(res?.user?.id || user?.id), "granted");
+        }
+        if (allowAiCallAnswering && "Notification" in window && Notification.permission === "default") {
+          try {
+            await Notification.requestPermission();
+          } catch {
+            // Ignore notification prompt restriction in embedded webviews
+          }
+        }
+      }
 
       updateUser({
         ...(res?.user || {}),

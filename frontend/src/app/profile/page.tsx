@@ -4,10 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   User,
-  Mail,
-  Phone,
   Languages,
-  Globe,
   Shield,
   CheckCircle2,
   AlertCircle,
@@ -17,7 +14,6 @@ import {
   KeyRound,
   Trash2,
   Bell,
-  Clock,
   HelpCircle,
   Info,
   CreditCard

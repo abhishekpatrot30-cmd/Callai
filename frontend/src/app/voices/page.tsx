@@ -33,7 +33,7 @@ export default function VoicesPage() {
   const [voiceLanguage, setVoiceLanguage] = useState("en");
   const [voiceStyle, setVoiceStyle] = useState("neutral");
   const [speechSpeed, setSpeechSpeed] = useState("1.0");
-  const [isLoading, setIsLoading] = useState(true);
+  const [, setIsLoading] = useState(true);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 

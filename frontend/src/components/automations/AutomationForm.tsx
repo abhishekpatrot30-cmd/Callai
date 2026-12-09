@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Languages,
   Mic,
-  Plus,
   Sparkles,
   Volume2,
   X,

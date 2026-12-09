@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -13,6 +13,7 @@ import {
   Phone,
   Radio,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
@@ -26,8 +27,8 @@ import LiveCallCard from "@/components/dashboard/LiveCallCard";
 import QuickRuleCard, { type RulePreset } from "@/components/dashboard/QuickRuleCard";
 import RecentCalls from "@/components/dashboard/RecentCalls";
 import PhoneConnectionCard from "@/components/dashboard/PhoneConnectionCard";
-import QuickContactsCard from "@/components/dashboard/QuickContactsCard";
 import QuickAddContactModal from "@/components/QuickAddContactModal";
+import ContactPermissionModal, { getContactPermissionAckKey } from "@/components/ContactPermissionModal";
 import type { ContactFormData } from "@/components/ContactFormModal";
 import CallDetailModal from "@/components/CallDetailModal";
 import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
@@ -51,7 +52,6 @@ interface DashboardSnapshot {
   activeProviderLabel?: string;
   telephonyProvider: string;
   telephonyFromNumber: string | null;
-  contacts: any[];
 }
 
 let _dashCache: { userId: number; ts: number; data: DashboardSnapshot } | null = null;
@@ -80,7 +80,6 @@ export default function DashboardPage() {
   const [activeProviderLabel, setActiveProviderLabel] = useState<string | undefined>(cachedForUser?.activeProviderLabel);
   const [telephonyProvider, setTelephonyProvider] = useState(cachedForUser?.telephonyProvider || "mock");
   const [telephonyFromNumber, setTelephonyFromNumber] = useState<string | null>(cachedForUser?.telephonyFromNumber || null);
-  const [contacts, setContacts] = useState<any[]>(cachedForUser?.contacts || []);
 
   // Interactive UI States
   const [aiState, setAiState] = useState<AIAssistantState>("idle");
@@ -88,9 +87,13 @@ export default function DashboardPage() {
   const [isLinkingLine, setIsLinkingLine] = useState(false);
   const [phoneSetupSignal, setPhoneSetupSignal] = useState(0);
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+  const [isPermissionModalOpen, setIsPermissionModalOpen] = useState(false);
+  const [pendingOpenAddContact, setPendingOpenAddContact] = useState(false);
+  const [permissionsGranted, setPermissionsGranted] = useState(false);
   const [contactPrefill, setContactPrefill] = useState<ContactFormData | null>(null);
   const [selectedCallId, setSelectedCallId] = useState<number | null>(null);
   const [dismissedIncomingIds, setDismissedIncomingIds] = useState<number[]>([]);
+  const lastNotifiedIncomingIdRef = useRef<number | null>(null);
 
   const [liveSession, setLiveSession] = useState<{
     active: boolean;
@@ -119,7 +122,6 @@ export default function DashboardPage() {
           memRes,
           notifRes,
           aiCapRes,
-          contactsRes,
           healthRes,
         ] = await Promise.all([
           api.listCallHistory({ limit: 30 }).catch(() => []),
@@ -130,7 +132,6 @@ export default function DashboardPage() {
           api.listAssistantMemories().catch(() => []),
           api.listNotifications({ limit: 15 }).catch(() => ({ items: [], unread_count: 0, total: 0 })),
           api.getAiCapabilities().catch(() => null),
-          api.listContacts(undefined, 0, 100).catch(() => []),
           api.getHealth().catch(() => null),
         ]);
 
@@ -150,7 +151,6 @@ export default function DashboardPage() {
         setMemories(Array.isArray(memRes) ? memRes : []);
         setNotifications(notifRes?.items || []);
         setUnreadNotifications(notifRes?.unread_count || 0);
-        setContacts(Array.isArray(contactsRes) ? contactsRes : []);
 
         if (healthRes?.telephony_provider) {
           setTelephonyProvider(healthRes.telephony_provider);
@@ -193,7 +193,6 @@ export default function DashboardPage() {
               activeProviderLabel: healthyProviders[0]?.display_name || healthyProviders[0]?.provider,
               telephonyProvider: healthRes?.telephony_provider || "mock",
               telephonyFromNumber: healthRes?.telephony_from_number || null,
-              contacts: Array.isArray(contactsRes) ? contactsRes : [],
             },
           };
         }
@@ -223,8 +222,27 @@ export default function DashboardPage() {
     }
     if (user) {
       loadDashboardData();
+      if (typeof window !== "undefined") {
+        const acked = localStorage.getItem(getContactPermissionAckKey(user.id)) === "granted";
+        const granted = acked && Boolean(user.allow_profile_sharing);
+        setPermissionsGranted(granted);
+        const skippedSession = sessionStorage.getItem(`callmate_perm_skip_${user.id}`) === "1";
+        if (!granted && !skippedSession) {
+          setIsPermissionModalOpen(true);
+        }
+      }
     }
   }, [user, authLoading, router, loadDashboardData]);
+
+  const handleOpenAddContact = () => {
+    setContactPrefill(null);
+    if (!permissionsGranted) {
+      setPendingOpenAddContact(true);
+      setIsPermissionModalOpen(true);
+      return;
+    }
+    setIsAddContactOpen(true);
+  };
 
   // Real-time automatic incoming call detection (polls every 12s while tab is visible, updates only on diff)
   useEffect(() => {
@@ -307,6 +325,26 @@ export default function DashboardPage() {
     () => selectIncomingCallAlert(callHistory, dismissedIncomingIds),
     [callHistory, dismissedIncomingIds]
   );
+
+  useEffect(() => {
+    if (!incomingCallAlert || typeof window === "undefined") return;
+    if (lastNotifiedIncomingIdRef.current === incomingCallAlert.id) return;
+    lastNotifiedIncomingIdRef.current = incomingCallAlert.id;
+    try {
+      if ("vibrate" in navigator) {
+        navigator.vibrate([180, 90, 180]);
+      }
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(`Incoming Call — ${incomingCallAlert.callerName}`, {
+          body: `${incomingCallAlert.callerPhone} (${incomingCallAlert.status})`,
+          icon: "/icon.svg",
+          tag: `callmate-incoming-${incomingCallAlert.id}`,
+        });
+      }
+    } catch {
+      // Ignore browser notification errors in restricted mobile webviews
+    }
+  }, [incomingCallAlert]);
 
   const callManagerSummary = useMemo(() => {
     const activeRulesCount = memories.filter(
@@ -539,6 +577,27 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {!permissionsGranted && user && (
+        <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 font-semibold">
+            <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              Allow Phone, Contact &amp; AI Call Permissions so CallMate works seamlessly on your phone and loads email-linked numbers.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingOpenAddContact(false);
+              setIsPermissionModalOpen(true);
+            }}
+            className="px-3.5 py-1.5 rounded-xl bg-[#B7F34A] text-[#090B0A] font-extrabold hover:brightness-95 transition-all shrink-0"
+          >
+            Allow Permissions
+          </button>
+        </div>
+      )}
+
       {/* A. Welcome Section */}
       <WelcomeSection
         userName={user?.full_name}
@@ -556,10 +615,7 @@ export default function DashboardPage() {
         onChangeAvailability={handleChangeAvailability}
         onRefresh={() => loadDashboardData(true)}
         isRefreshing={isRefreshing}
-        onQuickAddContact={() => {
-          setContactPrefill(null);
-          setIsAddContactOpen(true);
-        }}
+        onQuickAddContact={handleOpenAddContact}
       />
 
       {/* B. Featured AI Assistant Card */}
@@ -745,29 +801,6 @@ export default function DashboardPage() {
         />
       </div>
 
-      {/* E. Contacts & Email-Linked Numbers */}
-      <QuickContactsCard
-        contacts={contacts}
-        userEmail={user?.email}
-        userPhone={user?.phone}
-        isLoading={isLoading}
-        onAddContact={(prefill) => {
-          if (prefill?.email || prefill?.name) {
-            const parts = (prefill.name || "").trim().split(/\s+/);
-            setContactPrefill({
-              phone: "",
-              email: prefill.email || "",
-              first_name: parts[0] || "",
-              last_name: parts.slice(1).join(" ") || "",
-            });
-          } else {
-            setContactPrefill(null);
-          }
-          setIsAddContactOpen(true);
-        }}
-        onRefreshContacts={() => loadDashboardData(false)}
-      />
-
       {/* F. Quick Call Rules */}
       <QuickRuleCard
         memories={memories}
@@ -843,6 +876,25 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+
+      <ContactPermissionModal
+        isOpen={isPermissionModalOpen}
+        onClose={() => {
+          setIsPermissionModalOpen(false);
+          setPendingOpenAddContact(false);
+          if (typeof window !== "undefined" && user?.id) {
+            sessionStorage.setItem(`callmate_perm_skip_${user.id}`, "1");
+          }
+        }}
+        onApproved={() => {
+          setPermissionsGranted(true);
+          void loadDashboardData(true);
+          if (pendingOpenAddContact) {
+            setPendingOpenAddContact(false);
+            setIsAddContactOpen(true);
+          }
+        }}
+      />
 
       <QuickAddContactModal
         isOpen={isAddContactOpen}

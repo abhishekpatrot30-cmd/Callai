@@ -8,9 +8,7 @@ import {
   CheckCircle2,
   AlertCircle,
   ArrowRight,
-  RotateCcw,
-  ShieldCheck,
-  MessageSquare
+  RotateCcw
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
