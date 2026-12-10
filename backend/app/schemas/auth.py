@@ -70,3 +70,8 @@ class OtpLoginVerifyRequest(BaseModel):
     identifier: str = Field(min_length=3, max_length=255)
     code: str = Field(min_length=6, max_length=12, pattern=r"^\d{6,12}$")
     remember_me: bool = False
+
+
+class GoogleOAuthRequest(BaseModel):
+    credential: str = Field(min_length=20, max_length=4096)
+    remember_me: bool = False

@@ -407,7 +407,7 @@ class CommunicationService:
             providers.append(("SendGrid", cls._send_via_sendgrid, {"sendgrid_key": sendgrid_key}))
 
         if not providers:
-            logger.info(f"[EMAIL NOTIFICATION] To: {to_email} | Subject: {subject} | {text_body}")
+            logger.info("[EMAIL NOTIFICATION] To: %s | Subject: %s | (email provider unconfigured; body omitted)", to_email, subject)
             return False
 
         last_exc: Optional[Exception] = None

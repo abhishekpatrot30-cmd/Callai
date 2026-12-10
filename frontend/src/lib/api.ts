@@ -226,10 +226,12 @@ export const api = {
   // Auth
   register: (data: any) => request<any>("/auth/register", { method: "POST", body: JSON.stringify(data) }),
   login: (data: any) => request<any>("/auth/login", { method: "POST", body: JSON.stringify(data) }),
-  requestOtpLogin: (data: { channel: "google" | "phone"; identifier: string }) =>
+  requestOtpLogin: (data: { channel: "google" | "email" | "phone"; identifier: string }) =>
     request<any>("/auth/otp-login/request", { method: "POST", body: JSON.stringify(data) }),
-  verifyOtpLogin: (data: { channel: "google" | "phone"; identifier: string; code: string; remember_me?: boolean }) =>
+  verifyOtpLogin: (data: { channel: "google" | "email" | "phone"; identifier: string; code: string; remember_me?: boolean }) =>
     request<any>("/auth/otp-login/verify", { method: "POST", body: JSON.stringify(data) }),
+  googleOAuthLogin: (data: { credential: string; remember_me?: boolean }) =>
+    request<any>("/auth/google", { method: "POST", body: JSON.stringify(data) }),
   refresh: (refreshToken: string) => request<any>("/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) }),
   verifyEmail: (data: { email: string; code: string }) =>
     request<any>("/auth/verify-email", { method: "POST", body: JSON.stringify(data) }),

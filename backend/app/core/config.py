@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     TELEPHONY_AUTH_TOKEN: str = ""
     TELEPHONY_FROM_NUMBER: str = "+918000000000"
     TELEPHONY_WEBHOOK_SECRET: str = DEV_DEFAULT_WEBHOOK_SECRET
+    ENABLE_TWILIO_MEDIA_STREAMS: bool = False
+
+    # Google OAuth 2.0 (ID Token verification)
+    GOOGLE_CLIENT_ID: str = ""
 
     # Twilio Verify v2 (SMS OTP Verification)
     TWILIO_ACCOUNT_SID: str = ""

@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float, Index
 from sqlalchemy.orm import relationship
 from backend.app.core.database import Base
 
 class ProviderWebhookEvent(Base):
     __tablename__ = "provider_webhook_events"
+    __table_args__ = (
+        Index("ix_provider_webhook_sid_event_proc", "call_sid", "event_type", "processed"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     provider_name = Column(String(64), nullable=False, index=True) # e.g. "twilio", "exotel", "mock"

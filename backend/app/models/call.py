@@ -1,6 +1,6 @@
 import enum
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, Integer, String, DateTime, ForeignKey, Enum, Text, Float
+from sqlalchemy import Boolean, Column, Integer, String, DateTime, ForeignKey, Enum, Text, Float, Index
 from sqlalchemy.orm import relationship
 from backend.app.core.database import Base
 
@@ -53,6 +53,10 @@ class CallSchedule(Base):
 
 class CallLog(Base):
     __tablename__ = "call_logs"
+    __table_args__ = (
+        Index("ix_call_logs_user_created", "user_id", "created_at"),
+        Index("ix_call_logs_user_status", "user_id", "status"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
@@ -41,6 +41,8 @@ export default function LoginPage() {
   const [otpSent, setOtpSent] = useState(false);
   const [maskedTarget, setMaskedTarget] = useState<string | null>(null);
   const [unregisteredRegisterUrl, setUnregisteredRegisterUrl] = useState<string | null>(null);
+  const googleClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").trim();
+  const googleButtonRef = useRef<HTMLDivElement | null>(null);
 
   const completeLoginSuccess = (data: any) => {
     login(data.access_token, data.user, data.refresh_token);
@@ -50,6 +52,59 @@ export default function LoginPage() {
       router.push("/dashboard");
     }
   };
+
+  useEffect(() => {
+    if (!googleClientId || typeof window === "undefined") return;
+    let cancelled = false;
+    const initGoogle = () => {
+      const g = (window as any)?.google?.accounts?.id;
+      if (!g || !googleButtonRef.current || cancelled) return;
+      g.initialize({
+        client_id: googleClientId,
+        callback: async (response: { credential?: string }) => {
+          if (!response?.credential) return;
+          setIsLoading(true);
+          setErrorMessage(null);
+          try {
+            const data = await api.googleOAuthLogin({
+              credential: response.credential,
+              remember_me: rememberMe,
+            });
+            completeLoginSuccess(data);
+          } catch (err: any) {
+            setErrorMessage(err?.message || "Google Sign-In failed. Please try again.");
+          } finally {
+            setIsLoading(false);
+          }
+        },
+      });
+      googleButtonRef.current.innerHTML = "";
+      g.renderButton(googleButtonRef.current, {
+        theme: "outline",
+        size: "large",
+        width: 320,
+        text: "continue_with",
+      });
+    };
+
+    if ((window as any)?.google?.accounts?.id) {
+      initGoogle();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = initGoogle;
+    document.head.appendChild(script);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [googleClientId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -423,10 +478,8 @@ export default function LoginPage() {
                   : "border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:border-brand-400"
               }`}
             >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.2-1.4 3.6-5.4 3.6-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.2 14.6 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12z" />
-              </svg>
-              <span>Login with Email / Google OTP</span>
+              <Mail className="w-4 h-4 text-rose-500 shrink-0" />
+              <span>Login with Email OTP</span>
             </button>
 
             <button
@@ -442,6 +495,12 @@ export default function LoginPage() {
               <span>Login with Phone OTP</span>
             </button>
           </div>
+
+          {googleClientId && (
+            <div className="pt-2 flex justify-center">
+              <div ref={googleButtonRef} />
+            </div>
+          )}
         </div>
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400 mt-5">

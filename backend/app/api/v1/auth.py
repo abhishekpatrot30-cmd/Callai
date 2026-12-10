@@ -34,6 +34,7 @@ from backend.app.schemas.auth import (
     OnboardingRequest,
     OtpLoginRequest,
     OtpLoginVerifyRequest,
+    GoogleOAuthRequest,
 )
 from backend.app.services.audit_service import AuditService
 from backend.app.services.communication_service import CommunicationService
@@ -472,10 +473,11 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
     if getattr(user, "email_verified", False):
         return {"message": "Email is already verified."}
 
+    is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
     is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
     expose_dev_code = is_dev and (
         bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))
-        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        or is_test
     )
     code = await CommunicationService.create_verification_code(
         db=db,
@@ -483,7 +485,7 @@ async def resend_email_verification(payload: ResendEmailVerificationRequest, db:
         target=email_clean,
         v_type=VerificationType.EMAIL_VERIFICATION,
         expiry_minutes=15,
-        cooldown_seconds=0 if is_dev else 5
+        cooldown_seconds=0 if (is_dev or is_test) else 30
     )
     try:
         sent = await CommunicationService.send_email_verification(user.email, code, user.full_name)
@@ -559,10 +561,11 @@ async def resend_phone_otp(payload: ResendPhoneOtpRequest, db: AsyncSession = De
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User with this phone number not found.")
 
+    is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
     is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
     expose_dev_code = is_dev and (
         bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))
-        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        or is_test
     )
     target_phone = user.phone or norm_phone or payload.phone.strip()
     dispatch = await CommunicationService.dispatch_phone_otp(
@@ -572,7 +575,7 @@ async def resend_phone_otp(payload: ResendPhoneOtpRequest, db: AsyncSession = De
         fallback_email=user.email,
         full_name=user.full_name,
         expiry_minutes=10,
-        cooldown_seconds=0 if is_dev else 5,
+        cooldown_seconds=0 if (is_dev or is_test) else 30,
         allow_unconfigured_local=is_dev,
     )
     delivery_method = dispatch["delivery_method"]
@@ -617,7 +620,8 @@ async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Dep
 
     if user:
         target = user.email if "@" in raw_id else (user.phone or user.email)
-        is_dev = getattr(settings, "APP_ENV", "development") != "production"
+        is_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        is_dev = getattr(settings, "APP_ENV", "development").lower() != "production"
         try:
             code = await CommunicationService.create_verification_code(
                 db=db,
@@ -625,7 +629,7 @@ async def forgot_password(payload: ForgotPasswordRequest, db: AsyncSession = Dep
                 target=target,
                 v_type=VerificationType.PASSWORD_RESET,
                 expiry_minutes=15,
-                cooldown_seconds=0 if is_dev else 5
+                cooldown_seconds=0 if (is_dev or is_test) else 30
             )
             if "@" in target:
                 await CommunicationService.send_email_verification(
@@ -897,7 +901,7 @@ async def request_otp_login(
             target=user.email,
             v_type=VerificationType.EMAIL_VERIFICATION,
             expiry_minutes=10,
-            cooldown_seconds=0 if (is_dev or is_test) else 5,
+            cooldown_seconds=0 if (is_dev or is_test) else 30,
         )
         try:
             sent = await CommunicationService.send_email_verification(
@@ -963,7 +967,7 @@ async def request_otp_login(
         fallback_email=user.email,
         full_name=user.full_name,
         expiry_minutes=10,
-        cooldown_seconds=0 if (is_dev or is_test) else 5,
+        cooldown_seconds=0 if (is_dev or is_test) else 30,
         allow_unconfigured_local=(is_test or bool(getattr(settings, "ALLOW_DEV_OTP_BYPASS", False))),
     )
     delivery_method = dispatch["delivery_method"]
@@ -1057,6 +1061,145 @@ async def verify_otp_login(
         target_type="USER",
         target_id=str(user.id),
         details=f"Verified OTP login via {channel}",
+    )
+
+    refresh_delta = timedelta(days=30) if payload.remember_me else None
+    tv = getattr(user, "token_version", 1) or 1
+    access_token = create_access_token({"sub": str(user.id), "role": user.role.value, "tv": tv})
+    refresh_token = create_refresh_token({"sub": str(user.id), "tv": tv}, expires_delta=refresh_delta)
+    _set_auth_cookies(
+        response,
+        request,
+        access_token,
+        refresh_token,
+        refresh_days=30 if payload.remember_me else None,
+    )
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=serialize_user(user),
+    )
+
+
+@router.post(
+    "/google",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit_dependency("auth_google_oauth", max_requests=15, window_seconds=60))],
+)
+async def google_oauth_login(
+    payload: GoogleOAuthRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Authenticates or registers a verified Google account by verifying the Google OAuth ID token server-side.
+    Does not spoof SMS OTP; requires GOOGLE_CLIENT_ID to be configured on the backend.
+    """
+    import secrets
+    import time
+    import httpx
+
+    expected_client_id = (getattr(settings, "GOOGLE_CLIENT_ID", "") or "").strip()
+    if not expected_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth is not configured on this server (set GOOGLE_CLIENT_ID).",
+        )
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            verify_res = await client.get(
+                "https://oauth2.googleapis.com/tokeninfo",
+                params={"id_token": payload.credential.strip()},
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to verify Google Sign-In token right now.",
+        ) from exc
+
+    if verify_res.status_code != 200:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Google OAuth credential.",
+        )
+
+    claims = verify_res.json() if hasattr(verify_res, "json") else {}
+    aud = str(claims.get("aud") or "").strip()
+    iss = str(claims.get("iss") or "").strip()
+    email_verified = str(claims.get("email_verified") or "").lower() == "true" or claims.get("email_verified") is True
+    email_clean = str(claims.get("email") or "").strip().lower()
+    exp_raw = claims.get("exp")
+    try:
+        exp_ts = int(exp_raw) if exp_raw is not None else 0
+    except (TypeError, ValueError):
+        exp_ts = 0
+
+    if aud != expected_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token audience does not match this application.",
+        )
+    if iss not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Untrusted Google token issuer.",
+        )
+    if not email_verified or "@" not in email_clean:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email must be verified.",
+        )
+    if exp_ts and exp_ts < int(time.time()):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google OAuth token has expired.",
+        )
+
+    user = (await db.execute(select(User).where(User.email == email_clean))).scalars().first()
+    now = datetime.now(timezone.utc)
+    if not user:
+        display_name = str(claims.get("name") or email_clean.split("@")[0]).strip()[:255] or "CallMate User"
+        user = User(
+            email=email_clean,
+            hashed_password=get_password_hash(secrets.token_urlsafe(32)),
+            full_name=display_name,
+            role=UserRole.USER,
+            status=UserStatus.ACTIVE,
+            is_verified=True,
+            email_verified=True,
+            phone_verified=False,
+            onboarding_completed=False,
+            created_at=now,
+            last_login_at=now,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+    else:
+        if user.status == UserStatus.SUSPENDED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been suspended. Please contact support.",
+            )
+        user.email_verified = True
+        user.is_verified = True
+        user.last_login_at = now
+        await db.commit()
+        await db.refresh(user)
+        await _ensure_user_phone_route(db, user)
+
+    await AuditService.log_action(
+        db=db,
+        action="GOOGLE_OAUTH_LOGIN",
+        actor_id=user.id,
+        actor_email=user.email,
+        target_type="USER",
+        target_id=str(user.id),
+        details="User authenticated via verified Google OAuth ID token",
     )
 
     refresh_delta = timedelta(days=30) if payload.remember_me else None

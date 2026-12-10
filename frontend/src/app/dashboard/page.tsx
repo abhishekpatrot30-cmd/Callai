@@ -19,10 +19,10 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { api } from "@/lib/api";
 import { selectIncomingCallAlert } from "@/lib/incoming-alert";
+import dynamic from "next/dynamic";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import WelcomeSection from "@/components/dashboard/WelcomeSection";
 import AssistantControlCard from "@/components/dashboard/AssistantControlCard";
-import StatisticsCard from "@/components/dashboard/StatisticsCard";
 import LiveCallCard from "@/components/dashboard/LiveCallCard";
 import QuickRuleCard, { type RulePreset } from "@/components/dashboard/QuickRuleCard";
 import RecentCalls from "@/components/dashboard/RecentCalls";
@@ -30,7 +30,17 @@ import PhoneConnectionCard from "@/components/dashboard/PhoneConnectionCard";
 import QuickAddContactModal from "@/components/QuickAddContactModal";
 import ContactPermissionModal, { getContactPermissionAckKey } from "@/components/ContactPermissionModal";
 import type { ContactFormData } from "@/components/ContactFormModal";
-import CallDetailModal from "@/components/CallDetailModal";
+
+const StatisticsCard = dynamic(() => import("@/components/dashboard/StatisticsCard"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-36 rounded-3xl bg-white dark:bg-[#191D19] border border-[#DCE4D5] dark:border-[#262C26] animate-pulse" />
+  ),
+});
+
+const CallDetailModal = dynamic(() => import("@/components/CallDetailModal"), {
+  ssr: false,
+});
 import type { AIAssistantState } from "@/components/dashboard/AIStatusIndicator";
 import type {
   AssistantMemory,

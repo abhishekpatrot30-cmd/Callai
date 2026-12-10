@@ -1151,6 +1151,169 @@ async def test_https_email_api_delivery_with_resend(monkeypatch):
     assert captured_calls[0][2]["to"] == ["user@gmail.com"]
 
 
+@pytest.mark.asyncio
+async def test_google_oauth_token_verification_and_security(
+    client: AsyncClient,
+    monkeypatch,
+):
+    import time as _t
+    import httpx
+    from backend.app.core.config import settings
+
+    # 1. Fails cleanly with HTTP 503 when GOOGLE_CLIENT_ID is not configured
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
+    unconf = await client.post("/api/v1/auth/google", json={"credential": "x" * 32})
+    assert unconf.status_code == 503
+
+    # 2. Validates token audience, issuer, email_verified, and logs in verified user
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "test-google-client.apps.googleusercontent.com")
+
+    class _FakeGoogleResp:
+        def __init__(self, status_code: int, data: dict):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    next_claims = {
+        "aud": "test-google-client.apps.googleusercontent.com",
+        "iss": "https://accounts.google.com",
+        "email": "oauth.user@gmail.com",
+        "email_verified": "true",
+        "name": "OAuth Tester",
+        "exp": str(int(_t.time()) + 300),
+    }
+
+    class _FakeGoogleClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None):
+            return _FakeGoogleResp(200, next_claims)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeGoogleClient)
+
+    ok_res = await client.post("/api/v1/auth/google", json={"credential": "valid.google.jwt.token.payload"})
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()["user"]["email"] == "oauth.user@gmail.com"
+    assert ok_res.json()["user"]["email_verified"] is True
+    assert ok_res.json()["user"]["role"] == "user"
+    assert "access_token" in ok_res.json()
+
+    # Wrong audience rejected with HTTP 401
+    next_claims["aud"] = "wrong-client.apps.googleusercontent.com"
+    bad_aud = await client.post("/api/v1/auth/google", json={"credential": "wrong.aud.jwt.token.payload"})
+    assert bad_aud.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_duplicate_webhook_deduplication_and_media_stream_ws(
+    client: AsyncClient,
+    db_session: AsyncSession,
+):
+    import uuid as _u
+    from starlette.testclient import TestClient
+    from sqlalchemy import select, func
+    from backend.app.main import app
+    from backend.app.core.security import get_password_hash
+    from backend.app.models.user import User, UserRole, UserStatus
+    from backend.app.models.contact import Contact
+    from backend.app.models.call import CallSchedule, CallStatus
+    from backend.app.models.telephony import ProviderWebhookEvent
+
+    uniq = _u.uuid4().hex[:6]
+    owner = User(
+        email=f"webhook.dup.{uniq}@example.com",
+        phone=f"+919766{int(uniq, 16) % 1000000:06d}",
+        hashed_password=get_password_hash("StrongPassword123!"),
+        full_name="Webhook Guard",
+        role=UserRole.USER,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+    )
+    db_session.add(owner)
+    await db_session.commit()
+    await db_session.refresh(owner)
+
+    contact = Contact(
+        user_id=owner.id,
+        first_name="Kiran",
+        last_name="Rao",
+        name="Kiran Rao",
+        phone="+919845011223",
+    )
+    db_session.add(contact)
+    await db_session.commit()
+    await db_session.refresh(contact)
+
+    sid = f"CA_DUP_{uniq}"
+    sched = CallSchedule(
+        user_id=owner.id,
+        contact_id=contact.id,
+        scheduled_time=owner.created_at,
+        status=CallStatus.IN_PROGRESS,
+        telephony_session_id=sid,
+    )
+    db_session.add(sched)
+    await db_session.commit()
+
+    payload = {"CallSid": sid, "CallStatus": "completed", "CallDuration": "18"}
+    first = await client.post("/api/v1/webhooks/telephony/callback", json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "processed"
+
+    second = await client.post("/api/v1/webhooks/telephony/callback", json=payload)
+    assert second.status_code == 200, second.text
+    assert second.json()["status"] == "duplicate_ignored"
+
+    evt_cnt = (
+        await db_session.execute(
+            select(func.count(ProviderWebhookEvent.id)).where(ProviderWebhookEvent.call_sid == sid)
+        )
+    ).scalar()
+    assert evt_cnt == 1
+
+    # Verify Twilio Media Streams bidirectional WebSocket protocol + interruption clearing
+    sync_client = TestClient(app)
+    with sync_client.websocket_connect("/api/v1/webhooks/telephony/media-stream") as ws:
+        ws.send_json({"event": "connected", "protocol": "Call", "version": "1.0.0"})
+        ack = ws.receive_json()
+        assert ack["event"] == "connected_ack"
+
+        ws.send_json({
+            "event": "start",
+            "streamSid": "MZ_STREAM_1",
+            "start": {"streamSid": "MZ_STREAM_1", "callSid": sid, "customParameters": {"language": "en"}},
+        })
+        ready_mark = ws.receive_json()
+        assert ready_mark["event"] == "mark"
+
+        ws.send_json({
+            "event": "media",
+            "streamSid": "MZ_STREAM_1",
+            "media": {"payload": "AQID", "transcript": "Hello, I want to leave an urgent message."},
+        })
+        ai_ev = ws.receive_json()
+        assert ai_ev["event"] == "ai_response"
+        assert ai_ev["text"]
+        mark_ev = ws.receive_json()
+        assert mark_ev["event"] == "mark"
+
+        # Barge-in sends clear event while assistant is speaking
+        ws.send_json({"event": "media", "streamSid": "MZ_STREAM_1", "media": {"payload": "BAUG"}})
+        clear_ev = ws.receive_json()
+        assert clear_ev["event"] == "clear"
+
+        ws.send_json({"event": "stop", "streamSid": "MZ_STREAM_1"})
+
+
 
 
 

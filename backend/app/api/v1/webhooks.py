@@ -1,3 +1,4 @@
+import asyncio
 import os
 import hmac
 import hashlib
@@ -7,7 +8,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 from xml.sax.saxutils import escape as xml_escape
-from fastapi import APIRouter, Request, HTTPException, status, Depends, Query
+from fastapi import APIRouter, Request, HTTPException, status, Depends, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
@@ -40,6 +41,12 @@ TWILIO_LANG_VOICE_MAP = CORE_TWILIO_LANG_VOICE_MAP
 
 def _sign_audio_access(asset_id: int, schedule_id: int, expires: int) -> str:
     payload = f"{asset_id}:{schedule_id}:{expires}".encode("utf-8")
+    secret = (settings.TELEPHONY_WEBHOOK_SECRET or settings.SECRET_KEY).encode("utf-8")
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def _sign_stream_access(call_log_id: int, expires: int) -> str:
+    payload = f"stream:{call_log_id}:{expires}".encode("utf-8")
     secret = (settings.TELEPHONY_WEBHOOK_SECRET or settings.SECRET_KEY).encode("utf-8")
     return hmac.new(secret, payload, hashlib.sha256).hexdigest()
 
@@ -320,11 +327,26 @@ async def telephony_provider_callback(
         duration = 0.0
     error_message = data.get("ErrorMessage") or data.get("error_message") or data.get("error")
     payload_schedule_id = data.get("schedule_id")
+    event_type = f"call.{raw_status.lower()}"
+
+    # 0. Protect against duplicate webhook delivery for already-processed SID + status events
+    if call_sid:
+        dup_evt = (
+            await db.execute(
+                select(ProviderWebhookEvent.id).where(
+                    ProviderWebhookEvent.call_sid == call_sid,
+                    ProviderWebhookEvent.event_type == event_type,
+                    ProviderWebhookEvent.processed.is_(True),
+                )
+            )
+        ).scalars().first()
+        if dup_evt is not None:
+            return {"status": "duplicate_ignored", "call_sid": call_sid, "raw_status": raw_status}
 
     # 1. Persist raw webhook event
     webhook_event = ProviderWebhookEvent(
         provider_name=settings.TELEPHONY_PROVIDER,
-        event_type=f"call.{raw_status.lower()}",
+        event_type=event_type,
         call_sid=call_sid,
         payload_json=json.dumps(data, default=str),
         signature=signature,
@@ -796,62 +818,87 @@ async def telephony_inbound_call(
             contact_purpose = f"{contact_purpose}. Context: {matched_contact.notes[:140]}"
     now = datetime.now(timezone.utc)
 
-    voice_conv = Conversation(
-        user_id=route.user_id,
-        title=f"Inbound Voice: {caller_label}"[:120],
-        language=lang,
-        channel="voice",
-    )
-    db.add(voice_conv)
-    await db.flush()
-    db.add(
-        ConversationMessage(
-            conversation_id=voice_conv.id,
+    existing_inbound = None
+    if call_sid:
+        existing_inbound = (
+            await db.execute(
+                select(CallLog).where(
+                    CallLog.telephony_call_sid == call_sid,
+                    CallLog.direction == "INBOUND",
+                )
+            )
+        ).scalars().first()
+
+    if existing_inbound:
+        inbound_log = existing_inbound
+        voice_conv_id_str = ""
+        voice_conv = (
+            await db.execute(
+                select(Conversation)
+                .where(Conversation.user_id == route.user_id, Conversation.channel == "voice")
+                .order_by(Conversation.created_at.desc())
+            )
+        ).scalars().first()
+        if voice_conv:
+            voice_conv_id_str = str(voice_conv.id)
+    else:
+        voice_conv = Conversation(
             user_id=route.user_id,
-            role="assistant",
-            content=greeting,
+            title=f"Inbound Voice: {caller_label}"[:120],
             language=lang,
-            intent_name="INBOUND_GREETING",
-            action_status="COMPLETED",
+            channel="voice",
         )
-    )
+        db.add(voice_conv)
+        await db.flush()
+        voice_conv_id_str = str(voice_conv.id)
+        db.add(
+            ConversationMessage(
+                conversation_id=voice_conv.id,
+                user_id=route.user_id,
+                role="assistant",
+                content=greeting,
+                language=lang,
+                intent_name="INBOUND_GREETING",
+                action_status="COMPLETED",
+            )
+        )
 
-    inbound_log = CallLog(
-        user_id=route.user_id,
-        contact_id=matched_contact.id if matched_contact else None,
-        language=lang,
-        direction="INBOUND",
-        recipient_phone=normalized_from,
-        telephony_provider="twilio_inbound",
-        telephony_call_sid=call_sid,
-        status=CallStatus.IN_PROGRESS,
-        call_outcome="AI_AUTO_ANSWERED" if is_forwarded_unanswered else "IN_PROGRESS",
-        call_purpose=contact_purpose[:255],
-        recording_disclosed=bool(getattr(route, "enable_recording", False)),
-        duration_seconds=0.0,
-        transcript=f"AI: {greeting}",
-        summary=(
-            f"Unanswered call forwarded from {caller_label}; {assistant_name} AI answered automatically."
-            if is_forwarded_unanswered
-            else f"Inbound call from {caller_label}"
-        ),
-        started_at=now,
-    )
-    db.add(inbound_log)
-    await db.flush()
+        inbound_log = CallLog(
+            user_id=route.user_id,
+            contact_id=matched_contact.id if matched_contact else None,
+            language=lang,
+            direction="INBOUND",
+            recipient_phone=normalized_from,
+            telephony_provider="twilio_inbound",
+            telephony_call_sid=call_sid,
+            status=CallStatus.IN_PROGRESS,
+            call_outcome="AI_AUTO_ANSWERED" if is_forwarded_unanswered else "IN_PROGRESS",
+            call_purpose=contact_purpose[:255],
+            recording_disclosed=bool(getattr(route, "enable_recording", False)),
+            duration_seconds=0.0,
+            transcript=f"AI: {greeting}",
+            summary=(
+                f"Unanswered call forwarded from {caller_label}; {assistant_name} AI answered automatically."
+                if is_forwarded_unanswered
+                else f"Inbound call from {caller_label}"
+            ),
+            started_at=now,
+        )
+        db.add(inbound_log)
+        await db.flush()
 
-    await create_notification(
-        db,
-        user_id=route.user_id,
-        notif_type="INBOUND_CALL",
-        title=f"Inbound call from {caller_label}",
-        message=f"Answering inbound call on {route.phone_number}.",
-        reference_type="CALL_LOG",
-        reference_id=str(inbound_log.id),
-        commit=False,
-    )
-    await db.commit()
-    await db.refresh(inbound_log)
+        await create_notification(
+            db,
+            user_id=route.user_id,
+            notif_type="INBOUND_CALL",
+            title=f"Inbound call from {caller_label}",
+            message=f"Answering inbound call on {route.phone_number}.",
+            reference_type="CALL_LOG",
+            reference_id=str(inbound_log.id),
+            commit=False,
+        )
+        await db.commit()
+        await db.refresh(inbound_log)
 
     lang_code, voice = _resolve_twilio_voice(lang, voice_id)
     base_url = TelephonyService.get_public_base_url()
@@ -868,7 +915,7 @@ async def telephony_inbound_call(
     voicemail_enabled = bool(getattr(route, "voicemail_enabled", True))
     voicemail_action = (
         f"{base_url}{api_prefix}/webhooks/telephony/inbound/voicemail"
-        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}"
+        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv_id_str}"
     )
 
     if answer_mode == "VOICEMAIL_ONLY" and voicemail_enabled:
@@ -887,7 +934,7 @@ async def telephony_inbound_call(
     if answer_mode == "AI_AFTER_RING" and route.handoff_phone_number and not is_forwarded_unanswered:
         dial_result_url = (
             f"{base_url}{api_prefix}/webhooks/telephony/inbound/dial-result"
-            f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}"
+            f"?call_log_id={inbound_log.id}&conversation_id={voice_conv_id_str}"
         )
         xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -898,9 +945,31 @@ async def telephony_inbound_call(
         )
         return Response(content=xml, media_type="application/xml")
 
+    if bool(getattr(settings, "ENABLE_TWILIO_MEDIA_STREAMS", False)):
+        ws_base = base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        stream_exp = int((datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp())
+        stream_sig = _sign_stream_access(inbound_log.id, stream_exp)
+        stream_url = (
+            f"{ws_base}{api_prefix}/webhooks/telephony/media-stream"
+            f"?call_log_id={inbound_log.id}&expires={stream_exp}&sig={stream_sig}"
+        )
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            "<Response>"
+            f'<Say language="{xml_escape(lang_code)}" voice="{xml_escape(voice)}">{xml_escape(greeting)}</Say>'
+            "<Connect>"
+            f'<Stream url="{xml_escape(stream_url)}">'
+            f'<Parameter name="call_log_id" value="{inbound_log.id}" />'
+            f'<Parameter name="language" value="{xml_escape(lang)}" />'
+            "</Stream>"
+            "</Connect>"
+            "</Response>"
+        )
+        return Response(content=xml, media_type="application/xml")
+
     gather_action = (
         f"{base_url}{api_prefix}/webhooks/telephony/inbound/gather"
-        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv.id}&turn=1"
+        f"?call_log_id={inbound_log.id}&conversation_id={voice_conv_id_str}&turn=1"
     )
     if voicemail_enabled:
         vm_fallback_prompt = _VM_PROMPTS_BY_LANG.get(lang, _VM_PROMPTS_BY_LANG["en"])
@@ -1550,3 +1619,183 @@ async def telephony_outbound_gather(
         "<Hangup/></Response>"
     )
     return Response(content=xml, media_type="application/xml")
+
+
+@router.websocket("/telephony/media-stream")
+async def telephony_media_stream_ws(
+    websocket: WebSocket,
+    call_log_id: Optional[int] = Query(default=None),
+    expires: Optional[int] = Query(default=None),
+    sig: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Twilio Media Streams bidirectional WebSocket endpoint.
+    Manages WebSocket lifecycle (connected, start, media, mark, stop), supports interruption (`clear`)
+    events, maintains per-call conversation turns & language selection, and gracefully handles timeouts.
+    """
+    from backend.app.models.assistant import UserPreference
+    from backend.app.services.speech_service import SpeechService
+
+    is_production = settings.APP_ENV.lower() == "production" and not os.environ.get("PYTEST_CURRENT_TEST")
+    if sig is not None or expires is not None or is_production:
+        if call_log_id is None or expires is None or not sig:
+            await websocket.close(code=1008)
+            return
+        now_ts = int(datetime.now(timezone.utc).timestamp())
+        if expires < now_ts or not hmac.compare_digest(_sign_stream_access(call_log_id, expires), sig):
+            await websocket.close(code=1008)
+            return
+
+    await websocket.accept()
+
+    stream_sid: Optional[str] = None
+    active_call_log: Optional[CallLog] = None
+    active_lang = "en"
+    assistant_name = "CallMate"
+    caller_name = ""
+    turn_count = 0
+    is_assistant_speaking = False
+    inbound_frames = 0
+    history_turns: list[dict[str, str]] = []
+
+    if call_log_id is not None:
+        active_call_log = (
+            await db.execute(
+                select(CallLog).options(selectinload(CallLog.contact)).where(CallLog.id == call_log_id)
+            )
+        ).scalars().first()
+        if active_call_log:
+            active_lang = normalize_language_code(active_call_log.language or "en")
+            caller_name = active_call_log.contact.name if active_call_log.contact else ""
+            pref = (
+                await db.execute(select(UserPreference).where(UserPreference.user_id == active_call_log.user_id))
+            ).scalars().first()
+            if pref:
+                assistant_name = pref.assistant_name or "CallMate"
+
+    try:
+        while True:
+            try:
+                raw_msg = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
+            except asyncio.TimeoutError:
+                await websocket.send_json({
+                    "event": "mark",
+                    "streamSid": stream_sid or "",
+                    "mark": {"name": "stream_idle_timeout"},
+                })
+                break
+
+            try:
+                msg = json.loads(raw_msg)
+            except (ValueError, TypeError):
+                continue
+
+            event_type = str(msg.get("event") or "").strip().lower()
+
+            if event_type == "connected":
+                await websocket.send_json({"event": "connected_ack", "protocol": "CallMateStream/1.0"})
+
+            elif event_type == "start":
+                start_meta = msg.get("start") or {}
+                stream_sid = str(start_meta.get("streamSid") or msg.get("streamSid") or "").strip() or None
+                custom_params = start_meta.get("customParameters") or {}
+                if custom_params.get("language"):
+                    active_lang = normalize_language_code(str(custom_params["language"]))
+                if not active_call_log and custom_params.get("call_log_id"):
+                    try:
+                        cid = int(custom_params["call_log_id"])
+                        active_call_log = (
+                            await db.execute(
+                                select(CallLog).options(selectinload(CallLog.contact)).where(CallLog.id == cid)
+                            )
+                        ).scalars().first()
+                    except (TypeError, ValueError):
+                        pass
+
+                await websocket.send_json({
+                    "event": "mark",
+                    "streamSid": stream_sid or "",
+                    "mark": {"name": "callmate_ready"},
+                })
+
+            elif event_type == "media":
+                media_obj = msg.get("media") or {}
+                if media_obj.get("payload"):
+                    inbound_frames += 1
+
+                # Barge-in / interruption handling: clear queued outbound TTS if caller speaks mid-reply
+                if is_assistant_speaking and stream_sid and media_obj.get("payload"):
+                    await websocket.send_json({"event": "clear", "streamSid": stream_sid})
+                    is_assistant_speaking = False
+
+                utterance = str(media_obj.get("transcript") or msg.get("transcript") or "").strip()
+                if utterance:
+                    turn_count += 1
+                    active_lang = SpeechService.detect_language(utterance, fallback=active_lang)
+                    ai_res = await VoiceOrchestratorService.generate_turn_response(
+                        caller_utterance=utterance,
+                        direction="INBOUND",
+                        call_ref=str(active_call_log.id) if active_call_log else (stream_sid or "ws"),
+                        language=active_lang,
+                        assistant_name=assistant_name,
+                        caller_name=caller_name,
+                        history_turns=history_turns,
+                        turn_number=turn_count,
+                        max_turns=6,
+                    )
+                    reply_text = ai_res.get("reply") or ""
+                    history_turns.append({"role": "user", "content": utterance})
+                    history_turns.append({"role": "assistant", "content": reply_text})
+                    if active_call_log:
+                        prev_tx = (active_call_log.transcript or "").strip()
+                        active_call_log.transcript = (
+                            f"{prev_tx}\nCaller: {utterance}\nAI: {reply_text}".strip()
+                        )
+                        active_call_log.language = active_lang
+                        active_call_log.ai_provider_used = ai_res.get("ai_provider")
+                        await db.commit()
+
+                    is_assistant_speaking = True
+                    await websocket.send_json({
+                        "event": "ai_response",
+                        "streamSid": stream_sid or "",
+                        "language": active_lang,
+                        "text": reply_text,
+                        "should_end": bool(ai_res.get("should_end")),
+                    })
+                    await websocket.send_json({
+                        "event": "mark",
+                        "streamSid": stream_sid or "",
+                        "mark": {"name": f"turn_{turn_count}_complete"},
+                    })
+                    if ai_res.get("should_end"):
+                        break
+
+            elif event_type == "mark":
+                is_assistant_speaking = False
+
+            elif event_type == "stop":
+                if active_call_log and active_call_log.status == CallStatus.IN_PROGRESS:
+                    active_call_log.status = CallStatus.COMPLETED
+                    active_call_log.ended_at = datetime.now(timezone.utc)
+                    if active_call_log.call_outcome in (None, "IN_PROGRESS"):
+                        active_call_log.call_outcome = "AI_AUTO_ANSWERED"
+                    await db.commit()
+                break
+    except WebSocketDisconnect:
+        logger.debug("Twilio media stream disconnected cleanly (stream_sid=%s, frames=%s)", stream_sid, inbound_frames)
+    except Exception as exc:
+        logger.warning("Twilio media stream closed due to error: %s", exc)
+    finally:
+        if active_call_log and active_call_log.status == CallStatus.IN_PROGRESS:
+            try:
+                active_call_log.status = CallStatus.COMPLETED
+                active_call_log.ended_at = datetime.now(timezone.utc)
+                await db.commit()
+            except Exception:
+                pass
+        try:
+            await websocket.close()
+        except Exception:
+            pass

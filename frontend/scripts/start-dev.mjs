@@ -15,24 +15,58 @@ const useHttps =
   process.argv.includes("--https") ||
   String(process.env.USE_HTTPS || "").toLowerCase() === "true";
 
-function checkPortInUse(port) {
+function canConnect(port, host) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ port, host, timeout: 600 });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", () => {
+      resolve(false);
+    });
+  });
+}
+
+function canBindHost(port, host) {
   return new Promise((resolve) => {
     const tester = net
       .createServer()
       .once("error", (err) => {
-        resolve(err.code === "EADDRINUSE");
+        if (err.code === "EAFNOSUPPORT" || err.code === "EADDRNOTAVAIL") {
+          return resolve(true);
+        }
+        resolve(err.code !== "EADDRINUSE" && err.code !== "EACCES");
       })
       .once("listening", () => {
-        tester.close(() => resolve(false));
+        tester.close(() => resolve(true));
       })
-      .listen(port, "::");
+      .listen({ port, host, exclusive: true });
   });
 }
 
-function probeExistingServer(port) {
+async function checkPortInUse(port) {
+  const [connV4, connV6] = await Promise.all([
+    canConnect(port, "127.0.0.1"),
+    canConnect(port, "::1"),
+  ]);
+  if (connV4 || connV6) return true;
+  const [bindAll, bindV4, bindLocal] = await Promise.all([
+    canBindHost(port, "::"),
+    canBindHost(port, "0.0.0.0"),
+    canBindHost(port, "127.0.0.1"),
+  ]);
+  return !(bindAll && bindV4 && bindLocal);
+}
+
+function probeHost(port, host, pathName) {
   return new Promise((resolve) => {
     const req = http.get(
-      { host: "127.0.0.1", port, path: "/", timeout: 2000 },
+      { host, port, path: pathName, timeout: 4000 },
       (res) => {
         res.resume();
         resolve(res.statusCode !== undefined && res.statusCode < 500);
@@ -44,6 +78,15 @@ function probeExistingServer(port) {
       resolve(false);
     });
   });
+}
+
+async function probeExistingServer(port) {
+  const results = await Promise.all([
+    probeHost(port, "127.0.0.1", "/health"),
+    probeHost(port, "::1", "/health"),
+    probeHost(port, "127.0.0.1", "/"),
+  ]);
+  return results.some(Boolean);
 }
 
 function findNextFreePort(startPort) {
